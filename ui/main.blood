@@ -67,22 +67,6 @@ priv fn read_dir_entries(dir: str) -> (Vec<DirItem>, str) needs { std.sys.Fs } {
     (move folders, "")
 }
 
-priv fn theme_pref_file() -> str needs { std.sys.Env } {
-    let root = std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? "."}/hero/var"
-    "$root/studio_theme.txt"
-}
-
-priv fn load_dark_pref() -> bool needs { std.sys.Env, std.sys.Fs } {
-    let .Some(raw) = (try std.sys.Fs.read(theme_pref_file())).ok() else { return false }
-    let .Some(text) = (try std.text.from_utf8(raw)).ok() else { return false }
-    std.text.ascii_lower_str(text.trim()) == "dark"
-}
-
-priv fn save_dark_pref(path: str, dark: bool) needs { std.sys.Fs } {
-    let bytes = std.bytes.of_str(if dark { "dark\n" } else { "light\n" })
-    let _ = (try std.sys.Fs.write_atomic(path, bytes.view_of())).ok()
-}
-
 /// Where the list of recent files is kept.
 priv fn recent_file() -> str needs { std.sys.Env } {
     let root = std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? "."}/hero/var"
@@ -257,8 +241,9 @@ pub fn main() -> u8 {
         } }
         defer { std.sys.Signals.close(move watch) ?? () }
 
-        let theme_at = theme_pref_file()
-        let start_dark = load_dark_pref()
+        // One choice for all windows of this person.
+        let shade = command_line.Shade.of(std.os.args())
+        let start_dark = shade.dark
         let model = if first_positional_file(args.view_of()) is .Some(path) {
             match (try photo_engine.Session.from_file(path)) {
                 .Ok(sess) => {
@@ -295,6 +280,7 @@ pub fn main() -> u8 {
             { mut s, move msg, move cmds => { ui.App.on(mut s, msg, mut cmds); cmds } },
             { mut s, move news =>
                 let changed = process_io_task(mut s)
+                if shade.turn(s.dark) is .Some(_) { let more = ui.Cmds.new<Msg>(); ui.App.on(mut s, Msg.ToggleTheme, mut more); changed = true }
                 if news.w > 0.0 && (news.w != s.win_w || news.h != s.win_h) {
                     s.win_w = news.w
                     s.win_h = news.h
@@ -319,7 +305,6 @@ pub fn main() -> u8 {
                 }
                 let want_theme: Option<ui.tokens.Theme> = if s.dark != last_dark {
                     last_dark = s.dark
-                    save_dark_pref(theme_at, s.dark)
                     .Some(if s.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
                 } else { .None }
                 let wish = ui_debug.Wish {

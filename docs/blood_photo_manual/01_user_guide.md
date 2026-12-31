@@ -19,7 +19,7 @@ When launched without arguments, Blood Photo opens the 7-layer **Sunset Coast** 
 3. Select any supported image or layered document (`.png`, `.jpg`, `.jpeg`, `.webp`, `.psd`, `.ora`, `.bphoto`, `.svg`, `.qoi`, `.tga`, `.ppm`, `.bmp`, `.gif`) and click **Open**.
 4. Press **`⌘0`** to fit the canvas to your window or **`⌘1`** to inspect pixels at 100%.
 
-> **Tip:** Prefer dark mode while grading photos? Click the **Sun / Moon** toggle in the top-right header (or choose **View > Dark Appearance**). Your theme choice is saved to `~/hero/var/studio_theme.txt` and restored on your next launch.
+> **Tip:** Prefer dark mode while grading photos? Click the **Sun / Moon** toggle in the top-right header (or choose **View > Dark Appearance**). It is one setting for all Blood windows, kept in `~/.config/hero-blood/theme.env` (`THEME_DARK=true` or `false`).
 
 ## Step 2 — Grade Tone and Color Non-Destructively
 

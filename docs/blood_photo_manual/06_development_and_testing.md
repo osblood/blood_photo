@@ -38,7 +38,7 @@ Shortcuts are active whenever no modal, menu, or Command Palette is open (focuse
 
 ## Theme Persistence and Recent Files
 
-- **Appearance Persistence**: Clicking the Sun/Moon toggle (or `View > Dark/Light Appearance`) switches themes immediately and writes `"dark\n"` or `"light\n"` atomically to `$PATH_VAR/studio_theme.txt` (defaulting to `~/hero/var/studio_theme.txt`). The saved preference is restored automatically on the next launch.
+- **Appearance**: the Sun/Moon toggle (or `View > Dark/Light Appearance`) switches at once. Light or dark is one setting for all Blood windows, kept in `~/.config/hero-blood/theme.env` (`THEME_DARK=true` or `false`), read and written by `command_line.Shade`.
 - **Recent Files**: Up to 6 recently opened or saved paths are persisted in `$PATH_VAR/hphoto_ui_recent.txt` and shown in the Open File browser under **Recent**.
 
 ## Build and Verification Gates
