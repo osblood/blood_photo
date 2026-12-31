@@ -235,6 +235,7 @@ pub enum Msg {
     PaletteEvent(poraui.PickerEvent)
     DismissToast(str)
     ToggleTheme
+    DockBack
     NoOp
 }
 
@@ -328,6 +329,8 @@ pub struct Model {
     pub pending_io: Option<IoTask> = .None
     pub toasts: Vec<poraui.Toast> = []
     pub toast_seq: u64 = 0
+    pub dock_enabled: bool = false
+    pub dock_back_pending: bool = false
 }
 
 pub fn make_theme(dark: bool) -> poraui.theme.Theme {
@@ -2052,6 +2055,9 @@ pub fn update_model(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.dark = !s.dark
             s.theme = make_theme(s.dark)
             s.status = if s.dark { "Appearance: Dark Studio" } else { "Appearance: Light Studio" }
+        }
+        .DockBack => {
+            s.dock_back_pending = true
         }
         .NoOp => ()
     }

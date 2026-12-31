@@ -80,6 +80,11 @@ priv fn draw_header(s: Model, mut v: ui.View<Msg>) {
 
         poraui.separator(mut v, "sep_theme", .Vertical, t)
 
+        if s.dock_enabled {
+            poraui.button(mut v, "dock_back", "Back to Blood OS", t, studio_btn(.Secondary, .Some(.ArrowLeft)), .DockBack)
+            v.spacer("after_dock", .Fixed(6.0), .Hug)
+        }
+
         // Theme switch
         poraui.button(
             mut v,
