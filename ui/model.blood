@@ -331,6 +331,7 @@ pub struct Model {
     pub toast_seq: u64 = 0
     pub dock_enabled: bool = false
     pub dock_back_pending: bool = false
+    pub should_quit: bool = false
 }
 
 pub fn make_theme(dark: bool) -> poraui.theme.Theme {
@@ -2058,6 +2059,7 @@ pub fn update_model(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .DockBack => {
             s.dock_back_pending = true
+            s.should_quit = true
         }
         .NoOp => ()
     }
