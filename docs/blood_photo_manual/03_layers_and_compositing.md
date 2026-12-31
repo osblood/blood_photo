@@ -1,23 +1,23 @@
-# Layers, Selections, and Compositing
+# Layers, Tools, and Compositing
 
-Blood Photo evaluates documents non-destructively from bottom to top. Original pixel layers, vector shapes, gradients, text, masks, and adjustment layers remain editable until explicitly flattened or exported to a flat raster format.
+Blood Photo evaluates documents non-destructively from bottom to top. Original pixel layers, vector shapes, gradients, text, masks, adjustment layers, and layer styles remain editable until explicitly rasterized, flattened, or exported to a flat raster format.
 
 ## Layer Kinds
 
-Every `photo_doc.Layer` carries visibility, opacity (`0.0..=1.0`), fill opacity, blend mode, clipping mask flag, pixel offset, optional `LayerMask`, and live `LayerStyles`.
+Every `photo_doc.Layer` carries visibility, opacity (`0.0..=1.0`), fill opacity, blend mode, lock flag, clipping mask flag, pixel offset, optional `LayerMask`, and live `LayerStyles`.
 
-| Kind | Representation | Notes |
+| Kind | Representation | Live Inspector Controls (`Props` Tab) |
 |---|---|---|
-| `Pixel` | `photo_raster.Surface` | Straight-alpha RGBA8 pixel buffer with arbitrary offset |
+| `Pixel` | `photo_raster.Surface` | Rename, Fill Opacity, Offset nudge (`Left`/`Up`/`Down`/`Right`), Lock, Clip Mask, Mask controls, Styles |
 | `Group` | `children: Vec<Layer>` | Supports `PassThrough` or isolated compositing with group mask and styles |
-| `Adjustment` | `photo_doc.Adjustment` | Modifies the composite below (or clipped base layer) non-destructively |
-| `Fill` | `Solid` or `Gradient` | Resolution-independent solid color or 5 gradient styles (Linear, Radial, Angle, Reflected, Diamond) |
-| `Shape` | `photo_doc.VectorShape` | Anti-aliased SDF Rectangle, Rounded Rect, Ellipse, Polygon, Star, or Line with fill and stroke |
-| `Text` | `photo_doc.TextLayerData` | Editable headline and caption layer with built-in crisp bitmap rasterizer for headless fidelity |
+| `Adjustment` | `photo_doc.Adjustment` | Context-aware live sliders for Curves, Vibrance, Levels, Brightness/Contrast, Exposure, Hue/Saturation, Photo Filter, Posterize, Threshold, Shadows/Highlights |
+| `Fill` | `Solid` or `Gradient` | Gradient angle, style cycle (`Linear`, `Radial`, `Diamond`, `Reflected`, `Angle`), Reverse, `FG -> BG` conversion |
+| `Shape` | `photo_doc.VectorShape` | Anti-aliased SDF Rect/Rounded Rect, Ellipse, Polygon, Star, or Line; live Stroke Width, Corner Radius, `Fill = FG`, `Stroke = FG` |
+| `Text` | `photo_doc.TextLayerData` | Live text field, Font Size, Bold toggle, `Use FG Color`, Position X/Y sliders |
 
 ## Blend Modes
 
-`photo_color.BlendMode` implements all 34 PhotoCraft modes (28 Photoshop + 6 Paint.NET) following ISO 32000-2 and Photoshop formulas, with canonical keys, labels, SVG/ORA mappings, and 4-byte PSD `8BIM` keys.
+`photo_color.BlendMode` implements all 34 PhotoCraft modes (28 Photoshop + 6 Paint.NET) following ISO 32000-2 and Photoshop formulas, with canonical keys, labels, SVG/ORA mappings, and 4-byte PSD `8BIM` keys. Click the blend mode button at the top of the **Layers** panel to pick any mode from the scrollable blend popover.
 
 | Group | Modes |
 |---|---|
@@ -31,17 +31,26 @@ Every `photo_doc.Layer` carries visibility, opacity (`0.0..=1.0`), fill opacity,
 
 ## Live Layer Styles
 
-`photo_doc.LayerStyles` attaches non-destructive effects that update automatically whenever layer pixels or shapes change:
+`photo_doc.LayerStyles` attaches non-destructive effects that update automatically whenever layer pixels, shapes, or text change. Open the **Layer Style** modal from `Layer > Layer Style…` or the `Styles...` button in the `Props` tab.
 
-- **Drop Shadow & Outer Glow**: alpha-silhouette offset and fast separable Gaussian blur composited behind the layer.
-- **Outside/Center Stroke**: radial dilation outline around non-transparent alpha.
-- **Color Overlay**: alpha-clipped color wash with selectable blend mode and opacity.
-- **Inner Shadow, Inner Glow, Bevel & Emboss**: modeled on `LayerStyles` and preserved cleanly in `.bphoto` archives.
+![Layer Styles modal with live effects and Copy/Paste](img/styles_modal_light.png)
 
-## Selection Masks and Painting
+All 7 effects are controllable live with master enable/disable and **Copy Style / Paste Style** across layers:
 
-`photo_raster.SelectionMask` stores an 8-bit coverage mask supporting `Replace`, `Add`, `Subtract`, and `Intersect` boolean combinations:
+- **Drop Shadow & Inner Shadow**: configurable distance, blur radius, and opacity.
+- **Outer Glow & Inner Glow**: configurable glow blur radius and opacity.
+- **Stroke Outline**: configurable pixel width around non-transparent alpha.
+- **Color Overlay**: alpha-clipped color wash with opacity slider and `Use FG Color`.
+- **Bevel & Emboss**: configurable depth for sculpted highlights and shadows.
 
-- **Tools**: rectangular marquee, anti-aliased elliptical marquee, even-odd polygonal lasso, and contiguous/global Magic Wand flood selection with configurable tolerance.
-- **Refinements**: separable multi-pass `feather`, morphological `expand` / `contract`, `invert`, `clear`, and tight bounding-box computation.
-- **Brush Engine**: `photo_compose.paint_stroke` replays deterministic spaced brush dabs with configurable radius, hardness, opacity, flow, blend mode, and selection clipping across `Paint`, `Eraser`, `Dodge`, and `Burn` modes, alongside `flood_fill` and box-averaged `sample_eyedropper`.
+## Tools, Selections, and Canvas Gestures
+
+The left tool rail houses 23 tools (automatically switching to a compact 2-column rail when the window height is under `815 px`) plus live Foreground/Background color swatches and a Swap button.
+
+- **Move (`V`)**: drags the active movable layer live on canvas (or auto-picks the topmost non-transparent layer under the pointer when an adjustment layer is selected) and commits a single `layer.translate` undo step on release.
+- **Selections (`M`, `⇧M`, `L`, `W`)**: Rectangular Marquee, Elliptical Marquee, freehand Polygonal Lasso, and Magic Wand with `New`, `Add`, `Subtract`, and `Intersect` boolean modes, tolerance slider, and `Select` menu refinements (`Feather`, `Expand`, `Contract`, `Border`, `Inverse`, `Layer Pixels`).
+- **Painting & Retouching (`B`, `E`, `S`, `O`, `⇧O`, `R`, `⇧R`, `Y`, `N`)**: Brush, Eraser, Clone Stamp (first click sets clone source, subsequent strokes copy with persistent offset), Dodge, Burn, Blur, Sharpen, Sponge, and Line. Freehand strokes render a real-time overlay and brush ring cursor on canvas and commit every bend in one undo step.
+- **Fill, Gradient & Eyedropper (`G`, `⇧G`, `I`)**: Paint Bucket flood fill with tolerance, Linear/Radial FG-to-BG Gradient drag, and live Eyedropper color sampling.
+- **Crop (`C`)**: drag a crop rectangle with dimmed outside overlay; press `Enter` (or `Apply Crop`) to crop, or `Esc` to cancel.
+- **Type & Shapes (`T`, `U`, `⇧U`)**: click with Type to place a new text layer via modal, or drag Rectangle/Ellipse vector shape layers.
+- **Navigation (`H`, `Z`)**: Hand drag panning, Zoom click-to-zoom, mouse wheel panning, and `⌘`/`⌥` + wheel zooming around the viewport center.

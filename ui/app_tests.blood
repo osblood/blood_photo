@@ -175,3 +175,185 @@ test "real pointer events draw the bends of a freehand stroke" {
     assert seen.get(510, 42).g > 200 && seen.get(300, 40).g > 200 && seen.get(510, 300).g > 200
     assert h.model.session.history.entries.len() == 2
 }
+
+test "color tab: swatches, swap, reset, and solid/gradient fill layers" {
+    let m = Model.for_scene("color", false)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
+    h.redraw()
+    let initial_layers = h.model.session.doc.layers.len()
+    let orig_fg = h.model.session.fg_color
+    let orig_bg = h.model.session.bg_color
+
+    // Swap FG/BG colors from Color tab
+    assert h.click("root/shell/workspace/inspector/top_dock/top_scroll/color_body/c_hex_row/c_swap")
+    assert h.model.session.fg_color == orig_bg
+    assert h.model.session.bg_color == orig_fg
+
+    // Reset to default white/black
+    h.redraw()
+    assert h.click("root/shell/workspace/inspector/top_dock/top_scroll/color_body/c_hex_row/c_rst")
+    assert h.model.session.fg_color == photo_color.Rgba8.white()
+    assert h.model.session.bg_color == photo_color.Rgba8.black()
+
+    // Add Solid Fill and Gradient Fill layers
+    h.redraw()
+    assert h.click("root/shell/workspace/inspector/top_dock/top_scroll/color_body/c_fills/add_solid")
+    assert h.model.session.doc.layers.len() == initial_layers + 1
+    h.redraw()
+    assert h.click("root/shell/workspace/inspector/top_dock/top_scroll/color_body/c_fills/add_grad")
+    assert h.model.session.doc.layers.len() == initial_layers + 2
+}
+
+test "adjustments and filters tabs: non-destructive layers, param dialogs, and direct filters" {
+    let m = Model.demo(false)
+    m.top_tab = .Adjustments
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
+    h.redraw()
+    let base_layers = h.model.session.doc.layers.len()
+
+    // Click Curves button (direct non-destructive layer)
+    assert h.click("root/shell/workspace/inspector/top_dock/top_scroll/adj_body/r1/adj_curves")
+    assert h.model.session.doc.layers.len() == base_layers + 1
+
+    // Click Levels button (opens live ParamDialog -> confirm adds adjustment layer)
+    h.redraw()
+    assert h.click("root/shell/workspace/inspector/top_dock/top_scroll/adj_body/r1/adj_levels")
+    assert h.model.modal == .Params
+    let _ = h.settle(30)
+    assert h.click("root/modal_params/place/panel/acts/ok")
+    assert h.model.modal == .None
+    assert h.model.session.doc.layers.len() == base_layers + 2
+
+    // Switch to Filters tab and select background pixel layer (index 0)
+    h.model.top_tab = .Filters
+    h.model.session.active_layer = 0
+    h.redraw()
+    let steps_before = h.model.session.history.entries.len()
+    assert h.click("root/shell/workspace/inspector/top_dock/top_scroll/filt_body/f1/f_gauss")
+    assert h.model.modal == .Params
+    let _ = h.settle(30)
+    assert h.click("root/modal_params/place/panel/acts/ok")
+    assert h.model.modal == .None
+    assert h.model.session.history.entries.len() == steps_before + 1
+
+    // Find Edges has no param dialog and applies immediately
+    h.redraw()
+    assert h.click("root/shell/workspace/inspector/top_dock/top_scroll/filt_body/f4/f_edges")
+    assert h.model.modal == .None
+    assert h.model.session.history.entries.len() == steps_before + 2
+}
+
+test "layer styles modal: toggle effects and copy/paste style between layers" {
+    let m = Model.for_scene("styles_modal", false)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
+    h.redraw()
+    let _ = h.settle(30)
+    let src_idx = h.model.session.active_layer
+    let was_og = h.model.session.doc.layers[src_idx].styles.outer_glow.enabled
+
+    // Toggle Outer Glow and copy style
+    assert h.click("root/modal_styles/place/panel/styles_scroll/glow_row/ms_og")
+    assert h.model.session.doc.layers[src_idx].styles.outer_glow.enabled == !was_og
+    h.redraw()
+    assert h.click("root/modal_styles/place/panel/master_row/cp_st")
+    assert h.model.copied_styles.is_some()
+
+    // Close modal, switch to layer 0, reopen Layer Styles and paste style
+    assert h.click("root/modal_styles/place/panel/st_acts/close_styles")
+    assert h.model.modal == .None
+    h.model.session.active_layer = 0
+    h.model.modal = .LayerStyles
+    h.redraw()
+    let _ = h.settle(30)
+    assert h.click("root/modal_styles/place/panel/master_row/ps_st")
+    assert h.model.session.doc.layers[0].styles.outer_glow.enabled == !was_og
+    assert h.model.session.doc.layers[0].styles.has_any_active()
+}
+
+test "file browser: places, parent dir, breadcrumbs, search query, and double-click open" {
+    let m = Model.for_scene("open_modal", false)
+    m.home = "/Users/you"
+    m.current_dir = "/Users/you/Pictures"
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
+    h.redraw()
+    let _ = h.settle(30)
+
+    // Filter with search query, then navigate up one folder (should clear query & update current_dir)
+    let cmds = ui.Cmds.new<Msg>()
+    update_model(mut h.model, .FileQuery("psd"), mut cmds)
+    assert h.model.file_query == "psd"
+    h.redraw()
+    assert h.click("root/modal_open/place/panel/browser/folder/where/dir_up")
+    assert h.model.current_dir == "/Users/you"
+    assert h.model.file_query.is_empty()
+
+    // Click Documents in Places sidebar
+    h.redraw()
+    assert h.click("root/modal_open/place/panel/browser/places/place_Documents/go/hit")
+    assert h.model.current_dir == "/Users/you/Documents"
+
+    // Breadcrumb path resolution
+    assert crumb_path("/Users/you/Documents", 0) == "/"
+    assert crumb_path("/Users/you/Documents", 2) == "/Users/you"
+
+    // First click on a file selects it into open_path_input; second click queues OpenFile IoTask
+    update_model(mut h.model, .FileEvent(.Pick { index: 1 }), mut cmds)
+    assert h.model.open_path_input == "portrait-grade.psd"
+    assert h.model.modal == .OpenFile
+    update_model(mut h.model, .FileEvent(.Pick { index: 1 }), mut cmds)
+    assert h.model.modal == .None
+    assert h.model.pending_io is .Some(.OpenFile(_))
+}
+
+test "history tab: jump to earlier state and redo" {
+    let m = Model.demo(false)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
+    let base_layers = h.model.session.doc.layers.len()
+    let cmds = ui.Cmds.new<Msg>()
+    update_model(mut h.model, .AddPixelLayer, mut cmds)
+    update_model(mut h.model, .AddShapeLayer, mut cmds)
+    assert h.model.session.doc.layers.len() == base_layers + 2
+    assert h.model.session.history.entries.len() == 3
+
+    // Switch bottom dock to History tab and jump back to initial entry #0
+    h.model.bottom_tab = .History
+    h.redraw()
+    assert h.click("root/shell/workspace/inspector/bottom_dock/history_panel/hist_list/h_item_0")
+    assert h.model.session.doc.layers.len() == base_layers
+    assert h.model.session.history.cursor == 0
+
+    // Click Redo in History panel
+    h.redraw()
+    assert h.click("root/shell/workspace/inspector/bottom_dock/history_panel/hist_acts/h_redo")
+    assert h.model.session.doc.layers.len() == base_layers + 1
+    assert h.model.session.history.cursor == 1
+}
+
+test "desktop menus, blend mode popover, and command palette" {
+    let m = Model.demo(false)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
+    h.redraw()
+    let base_layers = h.model.session.doc.layers.len()
+
+    // Open Layer menu and pick item 0 ("New Layer")
+    assert h.click("root/shell/header/menus/menu_Layer")
+    assert h.model.menu == .Some(3)
+    let cmds = ui.Cmds.new<Msg>()
+    update_model(mut h.model, .PickMenu(3, 0), mut cmds)
+    assert h.model.menu.is_none()
+    assert h.model.session.doc.layers.len() == base_layers + 1
+
+    // Open Blend mode menu via blend_btn and switch active layer to Multiply (index 3)
+    h.redraw()
+    assert h.click("root/shell/workspace/inspector/bottom_dock/layers_panel/blend_op/blend_btn")
+    assert h.model.menu == .Some(BLEND_MENU)
+    update_model(mut h.model, .SetBlend(3), mut cmds)
+    assert h.model.session.doc.layers[h.model.session.active_layer].blend_mode == .Multiply
+
+    // Toggle Command Palette open & closed
+    update_model(mut h.model, .ToggleCommandPalette, mut cmds)
+    assert h.model.cmd_palette.overlay.open
+    assert h.model.command_ids.len() >= 100
+    update_model(mut h.model, .ToggleCommandPalette, mut cmds)
+    assert !h.model.cmd_palette.overlay.open
+}

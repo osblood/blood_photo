@@ -1,33 +1,47 @@
 # Introduction
 
-**Blood Photo** (`blood_photo`, installed as `hphoto`) is a native, non-destructive raster photo editor and headless imaging engine written in pure Blood (`0.0.28`), ported from [PhotoCraft](https://github.com/storytold/photocraft). It combines a layered compositing core, 34 Photoshop/Paint.NET blend modes, 17 live adjustment layers, fast pixel filters, multi-format document I/O (including PSD, OpenRaster, and `.bphoto`), a JSON-driven command engine for agents and batch scripts, and a native GPU desktop interface built on BloodHeroUI (`poraui`).
+**Blood Photo** (`blood_photo`) is a native, non-destructive raster photo editor and headless imaging engine written in pure Blood (`0.0.28`), ported from [PhotoCraft](https://github.com/storytold/photocraft). It combines a layered compositing core, 34 Photoshop/Paint.NET blend modes, 17 live adjustment layers, 14 pixel and procedural filters, multi-format document I/O (including PSD, OpenRaster, and `.bphoto`), a 103-command JSON engine for agents and batch scripts, an OSchema binary RPC service, and a native GPU desktop studio built on BloodHeroUI (`poraui`).
 
-## What Ships in One Binary
+![Blood Photo desktop studio in Light mode](img/editor_light.png)
 
-The single `hphoto` binary runs both the interactive desktop editor and all headless CLI operations without a browser, Electron shell, or external runtime.
+## Two Binaries, One Engine
 
-| Mode | Entry Command | Purpose |
+Blood Photo ships as two binaries built from the same pure Blood imaging libraries (`lib/photo_*`):
+
+| Binary | Source | Purpose |
 |---|---|---|
-| Desktop Editor | `hphoto [FILE]` | Native GPU photo editor with Layers, Adjustments, Filters, Histogram, and Swatches |
-| Headless Inspection | `hphoto info <FILE> [--json]` | Inspect image dimensions, DPI, and layer metadata |
-| Format Conversion | `hphoto convert <IN> <OUT>` | Convert between flat raster and layered document formats |
-| Document Creation | `hphoto new <OUT> [--demo]` | Create blank canvases or layered demo compositions |
-| Command Pipeline | `hphoto run <IN> --cmd ... --out <OUT>` | Execute non-destructive edits and filters headlessly |
-| Batch Processor | `hphoto batch --actions <JSON> --in <DIR> --out <DIR>` | Apply a JSON action list across an entire folder |
-| Visual Snapshots | `hphoto --scene <NAME> --snap <PNG>` | Capture deterministic offscreen UI screenshots in light/dark themes |
-| Live Debug Socket | `hphoto --debug <NAME>` | Inspect and automate the running window via `ui_debug` |
+| `hphoto` | `server/` | Headless CLI (`info`, `convert`, `new`, `run`, `batch`, `commands`) and OSchema binary RPC daemon (`--server`, `--start`, `--stop`, `--status`, `--meta`) with zero GUI/GPU dependencies |
+| `hphoto_ui` | `ui/` | Native GPU desktop photo studio with desktop menus, 23 tools, live parameter preview dialogs, Color Studio, Histogram, Layers & History, file browser, Command Palette, and Light/Dark theme persistence |
+
+Both binaries execute edits through `photo_engine.execute(mut session, command_id, params_json)`, guaranteeing identical pixel output and history behavior across interactive desktop sessions, shell pipelines, and remote RPC calls.
+
+![Blood Photo desktop studio in Dark mode](img/editor_dark.png)
 
 ## Quick Start
 
-Build, test, and install `hphoto` from the repository root:
+Build, install both binaries (`~/hero/bin/hphoto` and `~/hero/bin/hphoto_ui`), restart the background service, and open the desktop studio:
 
 ```bash
-make check       # type-check, lint, and run all library + UI harness tests
-make install     # compile and atomically install hphoto into ~/hero/bin
-hphoto commands  # list all 103 registered engine commands
+make run          # build & install hphoto + hphoto_ui, restart daemon, launch desktop window
+make ui-run       # build and launch the local target/hphoto_ui window directly
 ```
 
-Create a layered demo document, apply a Curves adjustment and Unsharp Mask, and export to PNG:
+You can also open any supported image or layered document directly from the command line:
+
+```bash
+hphoto_ui path/to/artwork.psd
+```
+
+Run headless verification and CLI pipelines without a display:
+
+```bash
+make test-libs    # pure Blood library unit tests (17 tests)
+make test-server  # OSchema binary RPC domain tests
+make test-app     # hostless PoraUI harness tests (14 workflows)
+hphoto commands   # list all 103 registered engine commands
+```
+
+Create a layered demo document, apply a Curves adjustment and Unsharp Mask, and export to PNG headlessly:
 
 ```bash
 hphoto new sunset.bphoto --width 640 --height 440 --demo

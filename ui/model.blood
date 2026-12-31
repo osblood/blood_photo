@@ -1861,11 +1861,7 @@ pub fn update_model(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.modal = .None
             update_model(mut s, .RequestSave, mut cmds)
         }
-        .BrowseParentDir => {
-            let up = parent_dir(s.current_dir)
-            s.current_dir = up.clone()
-            s.pending_io = .Some(.ListDir(up))
-        }
+        .BrowseParentDir => update_model(mut s, .BrowseDir(parent_dir(s.current_dir)), mut cmds)
         .RequestOpenFile(path) => {
             let trimmed = path.trim()
             if trimmed.is_empty() { return }

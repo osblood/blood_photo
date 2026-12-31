@@ -1,39 +1,64 @@
-# Desktop UI, Development, and Testing
+# Desktop UI, Shortcuts, and Testing
 
-The `hphoto` desktop application is built with BloodHeroUI (`poraui`) on Blood's native GPU `ui` runtime, supporting live GPU texture upload (`ui_debug.Wish`), dark and light studio themes, deterministic headless scene capture, and hostless UI harness tests.
+The `hphoto_ui` desktop studio is built with BloodHeroUI (`poraui`) on Blood's native GPU `ui` runtime, supporting live GPU texture upload (`ui_debug.Wish`), Light/Dark theme persistence, deterministic headless scene capture, and hostless UI harness tests.
 
-## Desktop Workspace
+## Desktop Menus and Inspector Layout
 
-Launching `hphoto` (or `hphoto path/to/file.psd`) opens a four-region studio layout:
+The window is organized into five studio regions:
 
-1. **Top Toolbar**: Document title & size badge, Demo/Blank starters, Undo/Redo, Brush Stroke, Flatten, Zoom controls (`-`, `100%`, `+`), and Light/Dark theme switch.
-2. **Left Tool Rail**: Quick-select tools with Photoshop-compatible shortcut hints (`V`, `M`, `W`, `B`, `E`, `G`, `U`, `T`, `I`, `Z`), Foreground/Background color wells, Swap button, and quick swatches.
-3. **Center Canvas Viewport**: Live composited RGBA image rendered via `ui.View.image` when running on a native GPU window (and via an automatic pixel mosaic fallback in headless `poraui.capture` renders), paired with dimensions, active tool, and mean luminance metadata.
-4. **Right Inspector**: Four tabbed panels:
-   - **Layers**: Add Pixel/Shape/Text layers, cycle blend modes, adjust opacity slider, duplicate/delete/reorder, and toggle visibility top-to-bottom.
-   - **Adjust**: Live Brightness/Contrast/Vibrance sliders plus 8 one-click non-destructive adjustment presets.
-   - **Filters**: 10 pixel filters applied directly to the active layer (respecting any active selection).
-   - **Stats**: Live 32-bucket luminance histogram, Mean/Median/StdDev pixel statistics, and interactive History list.
+1. **Menu & Action Header**: Seven desktop menus (`File | Edit | Image | Layer | Select | Filter | View`), Undo/Redo buttons, Zoom controls (`-`, `100%`, `+`), Light/Dark theme toggle, and the primary **Export** button.
+2. **Context Tool Options Bar**: Displays the active tool chip (`Brush (B)`, `Move (V)`, etc.), live tool controls (brush Size/Hardness/Opacity, selection boolean modes, Magic Wand/Bucket tolerance, Gradient style, Crop Apply/Cancel, Transform/Flip, Edit Text), and the document name + dirty dot + dimensions chip.
+3. **Left Tool Rail**: All 23 tools with Photoshop-compatible shortcuts, automatic 2-column layout on shorter windows, and live FG/BG color swatches.
+4. **Center GPU Canvas**: Full-resolution composited preview with checkerboard transparency, marching-ants selection, optional grid & cyan guides (`Image > Image & Canvas…`), live stroke/crop overlays, and brush cursor ring.
+5. **Right Studio Inspector**:
+   - **Top Dock (5 tabs)**: **Props** (context-aware editor for Curves, Adjustments, Type, Shape, Fill, or Pixel layers), **Adjust** (all non-destructive adjustment layers, Auto Tone/Contrast/Equalize, and preset actions), **Hist** (RGB + Luminance histogram and stats), **Filter** (12 quick filter launchers), and **Color** (HSB `color_area`, Hue `color_slider`, Hex `color_field`, studio swatches, and `+ Solid Fill` / `+ Gradient Fill`).
+   - **Bottom Dock (2 tabs)**: **Layers** (blend mode popover, opacity slider, visibility toggles, thumbnails, badges for Lock/`M`/`fx`, and bottom action bar) and **History** (Undo/Redo buttons plus one-click jump to any recorded state).
+
+![Color Studio tab with HSB color area, hue slider, hex input, and swatches](img/color_light.png)
+
+## Keyboard Shortcuts
+
+Shortcuts are active whenever no modal, menu, or Command Palette is open (focused text fields receive keystrokes first):
+
+| Category | Shortcut | Action |
+|---|---|---|
+| Tools | `V` / `M` / `⇧M` / `L` / `W` | Move / Rect Marquee / Ellipse Marquee / Lasso / Magic Wand |
+| Tools | `C` / `I` / `B` / `E` / `S` | Crop / Eyedropper / Brush / Eraser / Clone Stamp |
+| Tools | `G` / `⇧G` / `O` / `⇧O` / `R` / `⇧R` / `Y` | Paint Bucket / Gradient / Dodge / Burn / Blur / Sharpen / Sponge |
+| Tools | `T` / `U` / `⇧U` / `N` / `H` / `Z` | Type / Rect Shape / Ellipse Shape / Line / Hand / Zoom |
+| Brush & Color | `[` / `]` / `X` / `D` | Decrease/Increase Brush Size / Swap FG & BG / Reset Colors |
+| File | `⌘N` / `⌘O` / `⌘S` / `⇧⌘S` / `⌥⇧⌘S` | New / Open / Save / Save As / Export As |
+| Edit | `⌘Z` / `⇧⌘Z` / `⌘X` / `⌘C` / `⌘V` | Undo / Redo / Cut / Copy / Paste |
+| Edit | `⌫` / `⌥⌫` | Clear Selection / Fill with Foreground |
+| Layer | `⇧⌘N` / `⌘J` / `⌘E` / `⌥⌘G` | New Layer / Layer via Copy / Merge Down / Clipping Mask |
+| Select & Tone | `⌘A` / `⌘D` / `⇧⌘I` / `⌘I` / `⇧⌘U` | Select All / Deselect / Inverse Selection / Invert Colors / Desaturate |
+| View & Palette | `⌘+` / `⌘−` / `⌘0` / `⌘1` / `⌘K` | Zoom In / Zoom Out / Fit on Screen / 100% / Command Palette |
+| Crop | `Enter` / `Esc` | Apply Crop / Cancel Crop |
+
+## Theme Persistence and Recent Files
+
+- **Appearance Persistence**: Clicking the Sun/Moon toggle (or `View > Dark/Light Appearance`) switches themes immediately and writes `"dark\n"` or `"light\n"` atomically to `$PATH_VAR/studio_theme.txt` (defaulting to `~/hero/var/studio_theme.txt`). The saved preference is restored automatically on the next launch.
+- **Recent Files**: Up to 6 recently opened or saved paths are persisted in `$PATH_VAR/hphoto_ui_recent.txt` and shown in the Open File browser under **Recent**.
 
 ## Build and Verification Gates
 
-Every change must pass all three test layers plus documentation validation before landing:
+Every change must pass all verification gates before landing:
 
 | Gate | Command | What It Verifies |
 |---|---|---|
-| Type-check & Lint | `make check` | `blood --all-errors check`, zero `blood lint` findings, all unit + harness tests |
-| Library Unit Tests | `make test-libs` | Color math, all 34 blend modes, raster ops, selections, doc/history, compositor, filters, codecs (PNG/QOI/TGA/PPM/bphoto/ORA/PSD), command engine |
-| Hostless UI Harness | `make test-app` | `poraui.scene.Harness` workflows clicking tools, adding shapes, undoing, switching tabs, applying adjustments/filters, toggling theme, asserting both `Model` and `speak()` |
-| Headless Visual QA | `make snap` | Captures 8 PNGs (`editor`, `adjustments`, `filters`, `empty` in dark and light themes at `1280x820`) into `target/snaps/` and validates PNG headers and dimensions |
-| Documentation | `make docs-check` / `make docs-build` | Validates chapter ordering and builds PDF + ebook via `hdocs --strict` |
-| Install | `make install` | Builds and atomically installs `hphoto` to `~/hero/bin/hphoto` |
+| Type-check UI | `blood check ui` | Full type-check of `hphoto_ui` |
+| Library Unit Tests | `make test-libs` | Color math, 34 blend modes, raster ops, selections, doc/history, compositor, filters, codecs (PNG/QOI/TGA/PPM/bphoto/ORA/PSD), command engine (17 tests) |
+| Server RPC Tests | `make test-server` | End-to-end OSchema RPC tests across `document`, `layer`, `edit`, and `system` domains against `std.sys.MemFs` |
+| Hostless UI Harness | `make test-app` | 14 `poraui.scene.Harness` tests covering tools, layers, undo/redo, History jump, Color tab, Adjustments & Filters tabs, live filter preview dialogs, Layer Styles copy/paste, Image/Canvas/Guides modal, Open/Export file browser, Unsaved guard, desktop menus, blend popover, Command Palette, and freehand strokes |
+| Headless Visual QA | `make snap` | Captures and validates 28 GPU-rendered PNGs (14 scenes × dark/light at `1280×820`) in `target/snaps/` |
+| Documentation | `make docs-check` / `make docs-build` | Validates chapter order and builds PDF + ebook via `hdocs --strict` |
+| Install | `make install` | Builds and atomically installs `hphoto` and `hphoto_ui` into `~/hero/bin/` |
 
 ## Pushing Changes
 
-Keep `blood_lib` pushed before pushing `blood_photo`, then land on `development` via `lab`:
+Keep `blood_lib` pushed before pushing `blood_photo`, then verify and land on `development` via `lab`:
 
 ```bash
-make check
-make docs-build
-make push M="Describe what changed"
+blood check ui && make test-libs && make test-server && make test-app && make docs-check && make docs-build
+lab repo push -m "Describe what changed"
 ```

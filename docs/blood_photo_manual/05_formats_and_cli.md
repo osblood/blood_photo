@@ -1,6 +1,19 @@
-# File Formats and CLI Reference
+# File Browser, Formats, and CLI Reference
 
-`photo_io` detects formats by magic-byte sniffing first and filename extension second, allowing seamless conversion between flat raster images and layered project archives.
+`photo_io` detects formats by magic-byte sniffing first and filename extension second, enabling lossless round-trips for layered projects and fast conversion to web and print raster formats.
+
+## Desktop File Browser & Save Safety
+
+Both **Open (`⌘O`)** and **Save As / Export As (`⇧⌘S` / `⌥⇧⌘S`)** share a native PoraUI file browser with:
+
+- **Places & Recent**: quick navigation to `Home`, `Desktop`, `Documents`, `Downloads`, and `Pictures`, plus the 5 most recently opened/saved files (persisted in `$PATH_VAR/hphoto_ui_recent.txt`).
+- **Breadcrumbs & Parent Navigation**: clickable path breadcrumbs and an Up-One-Folder button.
+- **Live Search**: instant filename filtering inside the current directory.
+- **Format Tags & Overwrite Guard**: displays format badges (`BPHOTO`, `PSD`, `ORA`, `PNG`, `JPEG`, `QOI`, `TGA`, `PPM`, `BMP`, `WEBP`, `GIF`, `SVG`), warns in red when an export target already exists, and switches the primary button label to **Replace**.
+- **Scale, Quality & Size Estimate**: Export As offers live `Scale %` (`25%`–`200%`), JPEG `Quality` (`10`–`100`), output pixel dimensions, and estimated byte size before writing.
+- **Unsaved Work & Flat-File Protection**: opening a new document or demo while dirty triggers a `Save your changes?` prompt (`Don't Save` / `Cancel` / `Save…`). Pressing **Save (`⌘S`)** on a multi-layer document whose path is a flat format (such as `.png`) automatically opens **Save As** defaulting to `.bphoto` so layers are never silently discarded.
+
+![Export As file browser with Places, breadcrumbs, format selector, and live size estimate](img/export_modal_light.png)
 
 ## Supported Formats
 
@@ -18,7 +31,7 @@
 | Truevision TGA | `.tga` | Yes | Yes | Flat (24/32-bit) | Pure Blood TGA codec |
 | Netpbm PPM | `.ppm`, `.pnm` | Yes | Yes | Flat (binary P6) | Pure Blood PPM codec |
 
-## CLI Subcommands
+## CLI Subcommands (`hphoto`)
 
 ### Inspect a document
 

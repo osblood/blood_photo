@@ -529,10 +529,6 @@ priv fn draw_adjustments_tab(s: Model, mut v: ui.View<Msg>) {
             poraui.button(mut v, "adj_cm", "Channel Mixer", t, studio_btn(.Secondary, .None, true), .OpenParams("layer.newAdjustmentLayer.channelMixer"))
             poraui.button(mut v, "adj_gm", "Gradient Map", t, studio_btn(.Secondary, .None, true), .ApplyCommand("layer.newAdjustmentLayer.gradientMap", "{}"))
         }
-        v.row("r5", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
-            poraui.button(mut v, "adj_sh", "Shadows/Hi", t, studio_btn(.Secondary, .None, true), .RunPresetAction("sh_recover"))
-            poraui.button(mut v, "adj_gm", "Gradient Map", t, studio_btn(.Secondary, .None, true), .RunPresetAction("duotone"))
-        }
         v.row("r6", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
             poraui.button(mut v, "adj_inv", "Invert", t, studio_btn(.Outline, .None, true), .ApplyCommand("layer.newAdjustmentLayer.invert", "{}"))
             poraui.button(mut v, "adj_post", "Posterize", t, studio_btn(.Outline, .None, true), .OpenParams("layer.newAdjustmentLayer.posterize"))
@@ -549,6 +545,7 @@ priv fn draw_adjustments_tab(s: Model, mut v: ui.View<Msg>) {
         v.row("r8", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
             poraui.button(mut v, "act_cine", "Cinematic", t, studio_btn(.Outline, .Some(.Sparkles), true), .RunPresetAction("cinematic"))
             poraui.button(mut v, "act_noir", "Noir Grade", t, studio_btn(.Outline, .Some(.Contrast), true), .RunPresetAction("noir"))
+            poraui.button(mut v, "act_duo", "Duotone", t, studio_btn(.Outline, .None, true), .RunPresetAction("duotone"))
         }
     }
 }
