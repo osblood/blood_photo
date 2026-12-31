@@ -47,9 +47,10 @@ priv fn crumbs(dir: str) -> (Vec<poraui.Item>, Vec<str>) {
         paths.push(so_far.clone())
     }
     // Only the last four, so the line fits.
-    while items.len() > 4 {
-        let _ = items.remove(0) ?? poraui.Item { key: "", label: "" }
-        let _ = paths.remove(0) ?? ""
+    if items.len() > 4 {
+        let from = items.len() - 4
+        items = [i.clone() for i in items[from..items.len()]]
+        paths = [p.clone() for p in paths[from..paths.len()]]
     }
     (move items, move paths)
 }

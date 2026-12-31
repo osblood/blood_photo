@@ -75,7 +75,7 @@ priv fn recent_file() -> str needs { std.sys.Env } {
 
 priv fn read_recent() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<str> = []
-    let text = std.sys.Fs.read_text_os(std.path.OsPath.from_str(recent_file())) catch { _ => return out }
+    let text = std.sys.Fs.read_text_os(std.path.OsPath.from_str(recent_file())) catch { std.sys.IoError { .. } => return out, std.Malformed { .. } => return out }
     for l in text.split("\n") { if !l.is_empty() && out.len() < 6 { out.push(l.clone()) } }
     out
 }
@@ -259,7 +259,7 @@ priv fn first_positional_file(args: [str]) -> Option<str> {
 
 /// Run Blood Photo desktop window or GPU-textured headless visual snapshot.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let args = std.os.args()
         if command_line.standard(command_line.About { name: "hphoto_ui", version: "0.1.0", line: "Blood Photo desktop studio", serves: false, window: true }, args) is .Some(code) {
             return code
