@@ -1,0 +1,16 @@
+/// `photo_server` (`hphoto`): headless OSchema binary RPC server and imaging CLI (zero UI/GPU dependencies).
+Package {
+    name: "photo_server"
+    entry: "photo_server.main"
+    ffi: Ffi { symbols: ["hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
+    deps: [
+        Dep { name: "photo_color", source: .Path { path: "../lib/photo_color" } }
+        Dep { name: "photo_raster", source: .Path { path: "../lib/photo_raster" } }
+        Dep { name: "photo_doc", source: .Path { path: "../lib/photo_doc" } }
+        Dep { name: "photo_compose", source: .Path { path: "../lib/photo_compose" } }
+        Dep { name: "photo_io", source: .Path { path: "../lib/photo_io" }, caps: [.Fs] }
+        Dep { name: "photo_engine", source: .Path { path: "../lib/photo_engine" }, caps: [.Fs] }
+        Dep { name: "rpcbin" }
+        Dep { name: "command_line" }
+    ]
+}

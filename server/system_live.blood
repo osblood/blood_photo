@@ -1,0 +1,21 @@
+/// Live RPC implementation of `blood_photo.system` (`SystemService`).
+namespace photo_server.system
+
+pub layer SystemApi.Live: SystemApi needs { rpcbin.Caller, photo_server.PhotoStore } {
+    fn ping() -> bool fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        true
+    }
+
+    fn health() -> Health fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let (docs, layers) = photo_server.PhotoStore.stats()
+        Health {
+            service: photo_server.SERVICE_NAME
+            version: photo_server.SERVICE_VERSION
+            open_documents: docs
+            total_layers: layers
+            registered_commands: photo_engine.list_commands().len()
+        }
+    }
+}

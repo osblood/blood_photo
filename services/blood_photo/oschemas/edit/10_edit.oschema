@@ -1,0 +1,83 @@
+# blood_photo.edit — adjustments, filters, painting, selections, commands, and histograms
+
+EditResult = {
+  document_id: str
+  ok: bool
+  message: str
+  layer_count: u64
+  revision: u64
+}
+
+AdjustAdd = {
+  document_id: str
+  kind: str         # brightnessContrast | levels | curves | exposure | vibrance | hueSaturation | blackAndWhite | photoFilter | invert | posterize | threshold
+  params_json?: str # JSON parameter object matching photo_engine command schema
+}
+
+FilterApply = {
+  document_id: str
+  filter: str       # blur.gaussian | blur.box | blur.motion | sharpen.unsharpMask | other.highPass | stylize.findEdges | stylize.emboss | pixelate.mosaic | noise.add | lens.vignette | distort.twirl | distort.wave | lens.chromaticAberration | render.clouds
+  params_json?: str
+}
+
+PaintStroke = {
+  document_id: str
+  x0: f64
+  y0: f64
+  x1: f64
+  y1: f64
+  radius?: f64
+  hardness?: f64
+  color?: str
+  opacity?: f64
+}
+
+SelectionKind = "rect" | "ellipse" | "all" | "none" | "invert" | "feather"
+
+SelectionSet = {
+  document_id: str
+  kind: SelectionKind
+  x?: i32
+  y?: i32
+  width?: u32
+  height?: u32
+  radius?: u32
+}
+
+CommandStep = {
+  command: str
+  params_json?: str
+}
+
+CommandExec = {
+  document_id: str
+  command: str
+  params_json?: str
+}
+
+CommandBatch = {
+  document_id: str
+  steps: [CommandStep]
+}
+
+CommandExecResult = {
+  command: str
+  ok: bool
+  message: str
+  data_json: str
+}
+
+CommandSpec = {
+  id: str
+  category: str
+  summary: str
+}
+
+HistogramSummary = {
+  document_id: str
+  pixel_count: u64
+  mean_luma: f64
+  median_luma: u8
+  std_dev_luma: f64
+  luma_bins: [u64]
+}

@@ -1,0 +1,15 @@
+O:
+format  = "hero.intent/1"
+level   = "module"
+module  = "blood_photo"
+summary = "Non-destructive raster photo editing, layered compositing, adjustments, filters, and PSD/ORA/PNG/JPEG conversion."
+
+purposes = [
+  "open and edit a photo or PSD file",
+  "create a layered image composition",
+  "apply color adjustments like curves, levels, vibrance, or black and white",
+  "apply image filters like gaussian blur, unsharp mask, vignette, or twirl",
+  "add shapes, fills, text, or brush strokes to an image",
+  "convert between PSD, OpenRaster, bphoto, PNG, JPEG, and QOI",
+  "compute an image luminance histogram",
+]

@@ -1,0 +1,18 @@
+# blood_photo.layer — non-destructive layer stack RPCs
+
+service LayerService {
+  version: "0.1.0"
+  description: "Inspect, add, update, reorder, duplicate, delete, and style layers in an open photo document."
+  auth: enforced
+
+  layer_list(document_id: str)             -> [LayerInfo] error: Failed @auth("photo.layer") @readonly # list all top-level layers bottom-to-top
+  layer_add_pixel(request: LayerAddPixel)  -> LayerInfo   error: Failed @auth("photo.layer") # add an empty or solid-filled pixel layer
+  layer_add_fill(request: LayerAddFill)    -> LayerInfo   error: Failed @auth("photo.layer") # add a solid or linear-gradient fill layer
+  layer_add_shape(request: LayerAddShape)  -> LayerInfo   error: Failed @auth("photo.layer") # add an anti-aliased rectangle or ellipse vector shape layer
+  layer_add_text(request: LayerAddText)    -> LayerInfo   error: Failed @auth("photo.layer") # add an editable type layer
+  layer_update(request: LayerUpdate)       -> LayerInfo   error: Failed @auth("photo.layer") # rename or change visibility, opacity, blend mode, or active layer
+  layer_duplicate(request: LayerRef)       -> LayerInfo   error: Failed @auth("photo.layer") # duplicate a layer in place
+  layer_delete(request: LayerRef)          -> bool        error: Failed @auth("photo.layer") # remove a layer by index
+  layer_move(request: LayerMove)           -> [LayerInfo] error: Failed @auth("photo.layer") # reorder a layer within the stack
+  layer_set_style(request: LayerStyleRequest) -> LayerInfo error: Failed @auth("photo.layer") # attach drop shadow, outer glow, or stroke style
+}

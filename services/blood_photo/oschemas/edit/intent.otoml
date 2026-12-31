@@ -1,0 +1,15 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_photo"
+domain  = "edit"
+summary = "Apply non-destructive adjustments, pixel filters, brush strokes, selections, and command pipelines."
+
+purposes = [
+  "adjust brightness, contrast, curves, levels, vibrance, or hue/saturation",
+  "convert an image to black and white or apply a photo filter",
+  "blur, sharpen, vignette, pixelate, twirl, or find edges in a photo",
+  "paint a brush stroke or set a marquee selection",
+  "compute the image histogram",
+  "run a batch of photo editing commands",
+]

@@ -1,5 +1,5 @@
-/// Entry point for `hphoto`: dispatches headless CLI commands, `poraui.capture` scenes, or live GPU desktop window.
-namespace hphoto
+/// Entry point for `hphoto_ui`: native GPU desktop photo editor and `poraui.capture` visual QA.
+namespace hphoto_ui
 
 priv fn wants_capture(args: [str]) -> bool {
     for a in args {
@@ -28,7 +28,7 @@ priv fn first_positional_file(args: [str]) -> Option<str> {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let args = std.os.args()
-        if try_run_cli(args.view_of()) is .Some(code) {
+        if command_line.standard(command_line.About { name: "hphoto_ui", version: "0.1.0", line: "Blood Photo desktop window", serves: false, window: true }, args) is .Some(code) {
             return code
         }
         if wants_capture(args.view_of()) {

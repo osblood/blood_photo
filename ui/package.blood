@@ -1,7 +1,7 @@
-/// `hphoto`: native GPU photo editor desktop app (PoraUI) and headless imaging CLI.
+/// `hphoto_ui`: native GPU photo editor desktop window on BloodHeroUI (PoraUI).
 Package {
-    name: "hphoto"
-    entry: "hphoto.main"
+    name: "hphoto_ui"
+    entry: "hphoto_ui.main"
     ffi: .Some { value: Ffi { symbols: [] } }
     deps: [
         Dep { name: "photo_color", source: .Path { path: "../lib/photo_color" } }

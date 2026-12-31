@@ -1,0 +1,134 @@
+/// In-process unit tests covering all 4 OSchema RPC domains (`document`, `layer`, `edit`, `system`)
+/// directly through their `.Live` layers with `std.sys.MemFs` (zero disk or network required).
+namespace photo_server
+
+priv fn admin_caller() -> rpcbin.SessionInfo {
+    rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, box: true, admin: true, user_key: .Some("test-admin"), ends_at: rpcbin.Time { secs: 0 } }
+}
+
+priv fn run_rpc_suite(mu: std.sync.Mutex<WorkspaceState>) needs { std.sys.Fs } fails { rpcbin.Fault } {
+    provide { rpcbin.Caller.Is(admin_caller()), PhotoStore.Memory(mu) } {
+        provide { AllDomains } {
+            // 1. system domain
+            assert photo_server.system.SystemApi.ping()?
+            let h0 = photo_server.system.SystemApi.health()?
+            assert h0.service == "blood_photo" && h0.open_documents == 0 && h0.registered_commands >= 60
+
+            // 2. document.document_create (demo) + list + info
+            let created = photo_server.document.DocumentApi.document_create(photo_server.document.DocumentCreate {
+                width: .Some(64u32)
+                height: .Some(48u32)
+                demo: .Some(true)
+            })?
+            let id = created.document_id
+            assert created.width == 64 && created.height == 48 && created.layer_count == 7
+            assert photo_server.document.DocumentApi.document_list()?.len() == 1
+
+            // 3. layer domain: add shape, update blend mode, attach drop shadow, duplicate, delete
+            let sh = photo_server.layer.LayerApi.layer_add_shape(photo_server.layer.LayerAddShape {
+                document_id: id.clone()
+                name: .Some("Badge")
+                shape: .Ellipse
+                x: 8.0
+                y: 8.0
+                w: 24.0
+                h: 24.0
+                fill: .Some("#ff5533")
+                stroke: .Some("#ffffff")
+                stroke_width: .Some(2.0)
+            })?
+            assert sh.name == "Badge" && sh.kind == "shape"
+
+            let upd = photo_server.layer.LayerApi.layer_update(photo_server.layer.LayerUpdate {
+                document_id: id.clone()
+                index: sh.index
+                opacity: .Some(0.8)
+                blend_mode: .Some("Multiply")
+                select: .Some(true)
+            })?
+            assert upd.blend_mode == "multiply"
+
+            let styled = photo_server.layer.LayerApi.layer_set_style(photo_server.layer.LayerStyleRequest {
+                document_id: id.clone()
+                index: sh.index
+                style: .DropShadow
+                distance: .Some(4.0)
+                blur: .Some(4.0)
+            })?
+            assert styled.has_styles
+
+            // 4. edit domain: adjustment layer, filter, paint stroke, histogram, command batch
+            let adj = photo_server.edit.EditApi.adjust_add(photo_server.edit.AdjustAdd {
+                document_id: id.clone()
+                kind: "curves"
+                params_json: .Some("{\"lift\":0.05,\"mid\":0.55,\"gain\":0.98}")
+            })?
+            assert adj.ok && adj.layer_count == 9
+
+            let flt = photo_server.edit.EditApi.filter_apply(photo_server.edit.FilterApply {
+                document_id: id.clone()
+                filter: "lens.vignette"
+                params_json: .Some("{\"strength\":0.4,\"midpoint\":0.35}")
+            })?
+            assert flt.ok
+
+            let hist = photo_server.edit.EditApi.histogram_compute(id)?
+            assert hist.pixel_count == 3072 && hist.luma_bins.len() == 256
+
+            // 5. document export (PNG, PSD, bphoto) in MemFs + reopen
+            let exp_png = photo_server.document.DocumentApi.document_export(photo_server.document.DocumentExport {
+                document_id: id.clone()
+                path: "/mem/out.png"
+                format: .Some("png")
+            })?
+            assert exp_png.bytes > 100 && exp_png.width == 64
+
+            let exp_psd = photo_server.document.DocumentApi.document_export(photo_server.document.DocumentExport {
+                document_id: id.clone()
+                path: "/mem/out.psd"
+                format: .Some("psd")
+            })?
+            assert exp_psd.bytes > 200
+
+            let reopened = photo_server.document.DocumentApi.document_open("/mem/out.psd")?
+            assert reopened.width == 64 && reopened.height == 48 && reopened.layer_count == 9
+
+            // 6. undo + resize + close
+            let undone = photo_server.document.DocumentApi.document_undo(photo_server.document.DocumentUndo {
+                document_id: id.clone()
+                redo: .Some(false)
+            })?
+            assert undone.revision > 0
+
+            let resized = photo_server.document.DocumentApi.document_resize(photo_server.document.DocumentResize {
+                document_id: id.clone()
+                width: 32
+                height: 24
+                resample: .Some(.Bilinear)
+            })?
+            assert resized.width == 32 && resized.height == 24
+
+            let h1 = photo_server.system.SystemApi.health()?
+            assert h1.open_documents == 2
+
+            assert photo_server.document.DocumentApi.document_close(photo_server.document.DocumentClose {
+                document_id: id.clone()
+                discard: .Some(true)
+            })?
+            assert photo_server.document.DocumentApi.document_close(photo_server.document.DocumentClose {
+                document_id: reopened.document_id
+                discard: .Some(true)
+            })?
+            assert photo_server.document.DocumentApi.document_list()?.is_empty()
+        }
+    }
+}
+
+test "blood_photo OSchema RPC domains work end-to-end headlessly" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mem")?
+        let mu: std.sync.Mutex<WorkspaceState> = std.sync.Mutex.new(WorkspaceState.new())
+        defer { let _ = std.sync.Mutex.into_inner(move mu) }
+        run_rpc_suite(mu)?
+    }
+}

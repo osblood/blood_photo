@@ -1,0 +1,15 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_photo"
+domain  = "document"
+summary = "Create, open, inspect, resize, crop, transform, flatten, undo/redo, save, and export photo documents."
+
+purposes = [
+  "create a new photo canvas",
+  "open a PSD, ORA, PNG, or JPEG image",
+  "resize or crop an image",
+  "rotate or flip a photo",
+  "export a layered document to PNG, JPEG, PSD, or ORA",
+  "undo or redo edits on a photo",
+]

@@ -1,0 +1,14 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_photo"
+domain  = "layer"
+summary = "Manage non-destructive pixel, fill, shape, and text layers, blend modes, opacity, and live layer styles."
+
+purposes = [
+  "list the layers of an image",
+  "add a text, shape, gradient, or pixel layer",
+  "change a layer's blend mode or opacity",
+  "add a drop shadow, outer glow, or stroke to a layer",
+  "duplicate, delete, or reorder layers",
+]

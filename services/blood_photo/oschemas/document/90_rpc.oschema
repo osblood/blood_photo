@@ -1,0 +1,20 @@
+# blood_photo.document — document lifecycle and geometry RPCs
+
+service DocumentService {
+  version: "0.1.0"
+  description: "Create, open, inspect, resize, crop, transform, flatten, undo/redo, save, and export layered photo documents."
+  auth: enforced
+
+  document_create(request: DocumentCreate)       -> DocumentInfo     error: Failed @auth("photo.document") # create a blank or demo layered document in memory
+  document_open(path: str)                       -> DocumentInfo     error: Failed @auth("photo.document") # open a .bphoto, .psd, .ora, PNG, JPEG, QOI, TGA, PPM, BMP, GIF, WebP, or SVG file
+  document_list()                                -> [DocumentInfo]                 @auth("photo.document") @readonly # list all currently open documents
+  document_info(document_id: str)                -> DocumentInfo     error: Failed @auth("photo.document") @readonly # inspect dimensions, layer count, and history state
+  document_save(request: DocumentSave)           -> DocumentInfo     error: Failed @auth("photo.document") # save document to its path or a new path
+  document_export(request: DocumentExport)       -> DocumentExported error: Failed @auth("photo.document") # export composited or layered copy to any supported format
+  document_resize(request: DocumentResize)       -> DocumentInfo     error: Failed @auth("photo.document") # resample document dimensions
+  document_crop(request: DocumentCrop)           -> DocumentInfo     error: Failed @auth("photo.document") # crop document to a rectangular region
+  document_transform(request: DocumentTransform) -> DocumentInfo     error: Failed @auth("photo.document") # rotate 90/180/270 or flip horizontal/vertical
+  document_flatten(document_id: str)             -> DocumentInfo     error: Failed @auth("photo.document") # flatten all visible layers into one pixel layer
+  document_undo(request: DocumentUndo)           -> DocumentInfo     error: Failed @auth("photo.document") # undo or redo one history step
+  document_close(request: DocumentClose)         -> bool             error: Failed @auth("photo.document") # close an open document session
+}

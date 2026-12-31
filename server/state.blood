@@ -1,0 +1,117 @@
+/// Shared in-memory multi-document session store and typed Blood service layer for all OSchema RPC domains.
+namespace photo_server
+
+pub const SERVICE_NAME: str = "blood_photo"
+pub const SERVICE_VERSION: str = "0.1.0"
+
+/// Open session map guarded by `std.sync.Mutex`.
+pub struct WorkspaceState {
+    pub next_id: u64 = 1
+    pub sessions: Map<str, photo_engine.Session> = Map.new()
+}
+
+pub fn WorkspaceState.new() -> WorkspaceState { WorkspaceState {} }
+
+/// Effect service giving all 4 RPC domains clean, mutex-synchronized access to open sessions.
+pub shareable service PhotoStore {
+    fn insert(move session: photo_engine.Session) -> (str, photo_server.document.DocumentInfo)
+    fn get_doc(id: str) -> Option<photo_engine.Session>
+    fn put_doc(id: str, move session: photo_engine.Session) -> bool
+    fn remove_doc(id: str) -> bool
+    fn list_docs() -> Vec<photo_server.document.DocumentInfo>
+    fn stats() -> (u64, u64)
+}
+
+/// Convert a `photo_engine.Session` into the OSchema `DocumentInfo` payload.
+pub fn doc_info_of(id: str, s: photo_engine.Session) -> photo_server.document.DocumentInfo {
+    photo_server.document.DocumentInfo {
+        document_id: id.clone()
+        name: s.doc.name.clone()
+        path: s.path.clone() ?? ""
+        width: s.doc.width
+        height: s.doc.height
+        dpi: s.doc.dpi.to_f64()
+        layer_count: s.doc.total_layer_count()
+        active_layer: s.active_layer
+        revision: s.revision
+        dirty: s.dirty
+        can_undo: s.history.can_undo()
+        can_redo: s.history.can_redo()
+    }
+}
+
+/// Convert a `photo_doc.Layer` into the OSchema `LayerInfo` payload.
+pub fn layer_info_of(index: u64, l: photo_doc.Layer) -> photo_server.layer.LayerInfo {
+    photo_server.layer.LayerInfo {
+        index
+        id: l.id
+        name: l.name.clone()
+        kind: l.kind.type_name()
+        visible: l.visible
+        opacity: l.opacity.to_f64()
+        blend_mode: l.blend_mode.key()
+        has_mask: l.mask.is_some()
+        has_styles: l.styles.has_any_active()
+    }
+}
+
+/// Require a valid caller session (local Hero or authenticated user).
+pub fn require_caller() needs { rpcbin.Caller } fails { rpcbin.Fault } {
+    let who = rpcbin.Caller.who()
+    if !who.box && who.user_key.is_none() && !who.admin {
+        fail rpcbin.declared(0, "unauthorized caller", .None)
+    }
+}
+
+/// Mutex-backed live layer for `PhotoStore`.
+pub layer PhotoStore.Memory(mu: std.sync.Mutex<WorkspaceState>): PhotoStore {
+    fn insert(move session: photo_engine.Session) -> (str, photo_server.document.DocumentInfo) {
+        std.sync.Mutex.with(mu) { mut st =>
+            let id = "doc_${st.next_id}"
+            st.next_id += 1
+            let info = doc_info_of(id, session)
+            st.sessions.insert(id.clone(), move session)
+            (id, info)
+        }
+    }
+    fn get_doc(id: str) -> Option<photo_engine.Session> {
+        std.sync.Mutex.with(mu) { mut st =>
+            st.sessions.lookup(id)
+        }
+    }
+    fn put_doc(id: str, move session: photo_engine.Session) -> bool {
+        std.sync.Mutex.with(mu) { mut st =>
+            if !st.sessions.contains(id) { return false }
+            st.sessions.insert(id.clone(), move session)
+            true
+        }
+    }
+    fn remove_doc(id: str) -> bool {
+        std.sync.Mutex.with(mu) { mut st =>
+            st.sessions.remove(id).is_some()
+        }
+    }
+    fn list_docs() -> Vec<photo_server.document.DocumentInfo> {
+        std.sync.Mutex.with(mu) { mut st =>
+            let out: Vec<photo_server.document.DocumentInfo> = []
+            for k in st.sessions.keys_view() {
+                if st.sessions.lookup(k) is .Some(s) {
+                    out.push(doc_info_of(k, s))
+                }
+            }
+            out
+        }
+    }
+    fn stats() -> (u64, u64) {
+        std.sync.Mutex.with(mu) { mut st =>
+            let docs = st.sessions.len()
+            let layers: u64 = 0
+            for k in st.sessions.keys_view() {
+                if st.sessions.lookup(k) is .Some(s) {
+                    layers += s.doc.total_layer_count()
+                }
+            }
+            (docs, layers)
+        }
+    }
+}

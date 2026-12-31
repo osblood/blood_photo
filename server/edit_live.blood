@@ -1,0 +1,119 @@
+/// Live RPC implementation of `blood_photo.edit` (`EditService`).
+namespace photo_server.edit
+
+priv fn fail_edit(kind: FailedKind, detail: str) -> rpcbin.Fault {
+    let payload = std.json.encode(Failed { kind, detail: detail.clone() })
+    rpcbin.declared(0, detail, .Some(payload))
+}
+
+priv fn load_session(id: str) -> photo_engine.Session needs { photo_server.PhotoStore } fails { rpcbin.Fault } {
+    let .Some(s) = photo_server.PhotoStore.get_doc(id) else {
+        fail fail_edit(.NotOpen, "document '$id' is not open")
+    }
+    s
+}
+
+priv fn run_cmd(id: str, cmd: str, params: str) -> EditResult needs { photo_server.PhotoStore } fails { rpcbin.Fault } {
+    let s = load_session(id)?
+    let res = photo_engine.execute(mut s, cmd, params)
+    if !res.ok { fail fail_edit(.CommandFailed, res.message) }
+    let out = EditResult {
+        document_id: id.clone()
+        ok: true
+        message: res.message
+        layer_count: s.doc.total_layer_count()
+        revision: s.revision
+    }
+    let _ = photo_server.PhotoStore.put_doc(id, move s)
+    out
+}
+
+pub layer EditApi.Live: EditApi needs { rpcbin.Caller, photo_server.PhotoStore } {
+    fn adjust_add(request: AdjustAdd) -> EditResult fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let cmd = if request.kind.starts_with("layer.newAdjustmentLayer.") || request.kind.starts_with("adjust.") {
+            request.kind.clone()
+        } else {
+            "layer.newAdjustmentLayer.${request.kind}"
+        }
+        run_cmd(request.document_id, cmd, request.params_json.clone() ?? "{}")?
+    }
+
+    fn filter_apply(request: FilterApply) -> EditResult fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let cmd = if request.filter.starts_with("filter.") || request.filter.starts_with("adjust.") {
+            request.filter.clone()
+        } else {
+            "filter.${request.filter}"
+        }
+        run_cmd(request.document_id, cmd, request.params_json.clone() ?? "{}")?
+    }
+
+    fn paint_stroke(request: PaintStroke) -> EditResult fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let rad = request.radius ?? 6.0
+        let hard = request.hardness ?? 0.75
+        let op = request.opacity ?? 1.0
+        let col = request.color.clone() ?? "#ffffff"
+        let params = "{\"x0\":${request.x0},\"y0\":${request.y0},\"x1\":${request.x1},\"y1\":${request.y1},\"radius\":$rad,\"hardness\":$hard,\"opacity\":$op,\"color\":\"$col\"}"
+        run_cmd(request.document_id, "paint.stroke", params)?
+    }
+
+    fn selection_set(request: SelectionSet) -> EditResult fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let (cmd, params): (str, str) = match request.kind {
+            .Rect => ("select.rect", "{\"x\":${request.x ?? 0},\"y\":${request.y ?? 0},\"width\":${request.width ?? 64},\"height\":${request.height ?? 64}}")
+            .Ellipse => ("select.ellipse", "{\"x\":${request.x ?? 0},\"y\":${request.y ?? 0},\"width\":${request.width ?? 64},\"height\":${request.height ?? 64}}")
+            .All => ("select.all", "{}")
+            .None => ("select.none", "{}")
+            .Invert => ("select.invert", "{}")
+            .Feather => ("select.feather", "{\"radius\":${request.radius ?? 4}}")
+        }
+        run_cmd(request.document_id, cmd, params)?
+    }
+
+    fn command_exec(request: CommandExec) -> CommandExecResult fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let res = photo_engine.execute(mut s, request.command, request.params_json.clone() ?? "{}")
+        if !res.ok { fail fail_edit(.CommandFailed, res.message) }
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        CommandExecResult { command: request.command.clone(), ok: res.ok, message: res.message, data_json: res.data_json }
+    }
+
+    fn command_batch(request: CommandBatch) -> std.Vec<CommandExecResult> fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let out: std.Vec<CommandExecResult> = []
+        for st in request.steps {
+            let res = photo_engine.execute(mut s, st.command, st.params_json.clone() ?? "{}")
+            if !res.ok { fail fail_edit(.CommandFailed, "${st.command}: ${res.message}") }
+            out.push(CommandExecResult { command: st.command.clone(), ok: true, message: res.message, data_json: res.data_json })
+        }
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        out
+    }
+
+    fn command_list() -> std.Vec<CommandSpec> fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let out: std.Vec<CommandSpec> = []
+        for c in photo_engine.list_commands() {
+            out.push(CommandSpec { id: c.id.clone(), category: c.category.clone(), summary: c.summary.clone() })
+        }
+        out
+    }
+
+    fn histogram_compute(document_id: str) -> HistogramSummary fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(document_id)?
+        let h = photo_compose.composite_document(s.doc).histogram()
+        HistogramSummary {
+            document_id: document_id.clone()
+            pixel_count: h.pixel_count
+            mean_luma: h.mean_luma.to_f64()
+            median_luma: h.median_luma
+            std_dev_luma: h.std_dev_luma.to_f64()
+            luma_bins: h.luma
+        }
+    }
+}

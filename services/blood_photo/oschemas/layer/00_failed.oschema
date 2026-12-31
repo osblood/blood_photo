@@ -1,0 +1,8 @@
+# blood_photo.layer — error types
+
+FailedKind = "not_open" | "not_found" | "invalid" | "unauthorized"
+
+Failed = {
+  kind: FailedKind
+  detail: str
+}

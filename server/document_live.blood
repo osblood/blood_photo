@@ -1,0 +1,169 @@
+/// Live RPC implementation of `blood_photo.document` (`DocumentService`).
+namespace photo_server.document
+
+priv fn fail_doc(kind: FailedKind, detail: str) -> rpcbin.Fault {
+    let payload = std.json.encode(Failed { kind, detail: detail.clone() })
+    rpcbin.declared(0, detail, .Some(payload))
+}
+
+priv fn load_session(id: str) -> photo_engine.Session needs { photo_server.PhotoStore } fails { rpcbin.Fault } {
+    let .Some(s) = photo_server.PhotoStore.get_doc(id) else {
+        fail fail_doc(.NotOpen, "document '$id' is not open")
+    }
+    s
+}
+
+pub layer DocumentApi.Live: DocumentApi needs { rpcbin.Caller, photo_server.PhotoStore, std.sys.Fs } {
+    fn document_create(request: DocumentCreate) -> DocumentInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let w = std.num.clamp(request.width ?? 512u32, 1u32, 16384u32)
+        let h = std.num.clamp(request.height ?? 384u32, 1u32, 16384u32)
+        let doc = if request.demo ?? false {
+            photo_engine.sample_landscape_document(w, h)
+        } else {
+            let name = request.name.clone() ?? "Untitled"
+            let fill: Option<photo_color.Rgba8> = if request.fill is .Some(hex) {
+                let .Some(c) = photo_color.parse_hex(hex) else {
+                    fail fail_doc(.Invalid, "invalid fill color '$hex'")
+                }
+                .Some(c)
+            } else { .Some(photo_color.Rgba8.white()) }
+            photo_doc.Document.new(name, w, h, fill)
+        }
+        let sess = photo_engine.Session.new(doc)
+        let (_, info) = photo_server.PhotoStore.insert(move sess)
+        info
+    }
+
+    fn document_open(path: str) -> DocumentInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let sess = photo_engine.Session.from_file(path) catch { photo_io.Error { message } => {
+            fail fail_doc(.Io, message)
+        } }
+        let (_, info) = photo_server.PhotoStore.insert(move sess)
+        info
+    }
+
+    fn document_list() -> std.Vec<DocumentInfo> fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        photo_server.PhotoStore.list_docs()
+    }
+
+    fn document_info(document_id: str) -> DocumentInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(document_id)?
+        photo_server.doc_info_of(document_id, s)
+    }
+
+    fn document_save(request: DocumentSave) -> DocumentInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let target = request.path.clone() ?? s.path.clone() ?? ""
+        if target.is_empty() {
+            fail fail_doc(.Invalid, "document has no path; specify request.path")
+        }
+        let q = std.num.clamp(request.quality ?? 90u32, 1u32, 100u32)
+        photo_io.save_document(s.doc, target, photo_io.ExportOptions { quality: q }) catch { photo_io.Error { message } => {
+            fail fail_doc(.Io, message)
+        } }
+        s.path = .Some(target)
+        s.dirty = false
+        let info = photo_server.doc_info_of(request.document_id, s)
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn document_export(request: DocumentExport) -> DocumentExported fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let fmt: Option<photo_io.Format> = if request.format is .Some(f) {
+            let .Some(parsed) = photo_io.parse_format(f) else {
+                fail fail_doc(.Format, "unsupported export format '$f'")
+            }
+            .Some(parsed)
+        } else { photo_io.format_from_path(request.path) }
+        let resolved = fmt ?? .Png
+        let q = std.num.clamp(request.quality ?? 90u32, 1u32, 100u32)
+        photo_io.save_document(s.doc, request.path, photo_io.ExportOptions { format: .Some(resolved), quality: q }) catch { photo_io.Error { message } => {
+            fail fail_doc(.Io, message)
+        } }
+        let raw = std.sys.Fs.read(request.path) catch { e => fail fail_doc(.Io, "exported file unreadable: ${e.kind}") }
+        DocumentExported {
+            path: request.path.clone()
+            format: resolved.ext()
+            width: s.doc.width
+            height: s.doc.height
+            bytes: raw.len()
+        }
+    }
+
+    fn document_resize(request: DocumentResize) -> DocumentInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let mode = match request.resample ?? .Bilinear {
+            .Nearest => "nearest"
+            .Bilinear => "bilinear"
+            .Bicubic => "bicubic"
+        }
+        let r = photo_engine.execute(mut s, "document.resize", "{\"width\":${request.width},\"height\":${request.height},\"resample\":\"$mode\"}")
+        if !r.ok { fail fail_doc(.Invalid, r.message) }
+        let info = photo_server.doc_info_of(request.document_id, s)
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn document_crop(request: DocumentCrop) -> DocumentInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let r = photo_engine.execute(mut s, "document.crop", "{\"x\":${request.x},\"y\":${request.y},\"width\":${request.width},\"height\":${request.height}}")
+        if !r.ok { fail fail_doc(.Invalid, r.message) }
+        let info = photo_server.doc_info_of(request.document_id, s)
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn document_transform(request: DocumentTransform) -> DocumentInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let r = match request.op {
+            .Rotate90 => photo_engine.execute(mut s, "document.rotate", "{\"angle\":90}")
+            .Rotate180 => photo_engine.execute(mut s, "document.rotate", "{\"angle\":180}")
+            .Rotate270 => photo_engine.execute(mut s, "document.rotate", "{\"angle\":270}")
+            .FlipHorizontal => photo_engine.execute(mut s, "document.flip", "{\"axis\":\"horizontal\"}")
+            .FlipVertical => photo_engine.execute(mut s, "document.flip", "{\"axis\":\"vertical\"}")
+        }
+        if !r.ok { fail fail_doc(.Invalid, r.message) }
+        let info = photo_server.doc_info_of(request.document_id, s)
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn document_flatten(document_id: str) -> DocumentInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(document_id)?
+        let r = photo_engine.execute(mut s, "document.flatten", "{}")
+        if !r.ok { fail fail_doc(.Invalid, r.message) }
+        let info = photo_server.doc_info_of(document_id, s)
+        let _ = photo_server.PhotoStore.put_doc(document_id, move s)
+        info
+    }
+
+    fn document_undo(request: DocumentUndo) -> DocumentInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let ok = if request.redo ?? false { s.redo() } else { s.undo() }
+        if !ok { fail fail_doc(.Invalid, if request.redo ?? false { "nothing to redo" } else { "nothing to undo" }) }
+        let info = photo_server.doc_info_of(request.document_id, s)
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn document_close(request: DocumentClose) -> bool fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        if s.dirty && !(request.discard ?? false) {
+            fail fail_doc(.Invalid, "document has unsaved changes; pass discard=true or save first")
+        }
+        photo_server.PhotoStore.remove_doc(request.document_id)
+    }
+}

@@ -1,0 +1,18 @@
+# blood_photo.system — service liveness and health
+
+Health = {
+  service: str
+  version: str
+  open_documents: u64
+  total_layers: u64
+  registered_commands: u64
+}
+
+service SystemService {
+  version: "0.1.0"
+  description: "Health and status checks for the headless Blood Photo RPC service."
+  auth: enforced
+
+  ping()   -> bool   @auth("photo.system") @readonly # returns true when the service responds
+  health() -> Health @auth("photo.system") @readonly # service version and open document statistics
+}

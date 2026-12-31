@@ -1,0 +1,90 @@
+# blood_photo.layer — layer types
+
+LayerInfo = {
+  index: u64
+  id: u64
+  name: str
+  kind: str
+  visible: bool
+  opacity: f64
+  blend_mode: str
+  has_mask: bool
+  has_styles: bool
+}
+
+LayerRef = {
+  document_id: str
+  index: u64
+}
+
+LayerAddPixel = {
+  document_id: str
+  name?: str
+  color?: str
+}
+
+LayerAddFill = {
+  document_id: str
+  name?: str
+  color?: str
+  gradient_from?: str
+  gradient_to?: str
+  angle_deg?: f64
+}
+
+ShapeKind = "rect" | "ellipse"
+
+LayerAddShape = {
+  document_id: str
+  name?: str
+  shape: ShapeKind
+  x: f64
+  y: f64
+  w: f64
+  h: f64
+  radius?: f64
+  fill?: str
+  stroke?: str
+  stroke_width?: f64
+}
+
+LayerAddText = {
+  document_id: str
+  name?: str
+  text: str
+  x?: f64
+  y?: f64
+  size?: f64
+  color?: str
+  bold?: bool
+}
+
+LayerUpdate = {
+  document_id: str
+  index: u64
+  name?: str
+  visible?: bool
+  opacity?: f64
+  blend_mode?: str
+  select?: bool
+}
+
+LayerMove = {
+  document_id: str
+  from_index: u64
+  to_index: u64
+}
+
+LayerStyleKind = "drop_shadow" | "outer_glow" | "stroke"
+
+LayerStyleRequest = {
+  document_id: str
+  index: u64
+  style: LayerStyleKind
+  color?: str
+  size?: f64
+  distance?: f64
+  blur?: f64
+  opacity?: f64
+  angle?: f64
+}

@@ -1,0 +1,78 @@
+# blood_photo.document — document types
+
+ResampleMode = "nearest" | "bilinear" | "bicubic"
+TransformOp = "rotate_90" | "rotate_180" | "rotate_270" | "flip_horizontal" | "flip_vertical"
+
+DocumentInfo = {
+  document_id: str
+  name: str
+  path: str
+  width: u32
+  height: u32
+  dpi: f64
+  layer_count: u64
+  active_layer: u64
+  revision: u64
+  dirty: bool
+  can_undo: bool
+  can_redo: bool
+}
+
+DocumentCreate = {
+  name?: str
+  width?: u32
+  height?: u32
+  fill?: str
+  demo?: bool
+}
+
+DocumentSave = {
+  document_id: str
+  path?: str
+  quality?: u32
+}
+
+DocumentExport = {
+  document_id: str
+  path: str
+  format?: str
+  quality?: u32
+}
+
+DocumentExported = {
+  path: str
+  format: str
+  width: u32
+  height: u32
+  bytes: u64
+}
+
+DocumentResize = {
+  document_id: str
+  width: u32
+  height: u32
+  resample?: ResampleMode
+}
+
+DocumentCrop = {
+  document_id: str
+  x: i32
+  y: i32
+  width: u32
+  height: u32
+}
+
+DocumentTransform = {
+  document_id: str
+  op: TransformOp
+}
+
+DocumentUndo = {
+  document_id: str
+  redo?: bool
+}
+
+DocumentClose = {
+  document_id: str
+  discard?: bool
+}

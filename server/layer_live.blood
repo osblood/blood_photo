@@ -1,0 +1,238 @@
+/// Live RPC implementation of `blood_photo.layer` (`LayerService`).
+namespace photo_server.layer
+
+priv fn fail_layer(kind: FailedKind, detail: str) -> rpcbin.Fault {
+    let payload = std.json.encode(Failed { kind, detail: detail.clone() })
+    rpcbin.declared(0, detail, .Some(payload))
+}
+
+priv fn load_session(id: str) -> photo_engine.Session needs { photo_server.PhotoStore } fails { rpcbin.Fault } {
+    let .Some(s) = photo_server.PhotoStore.get_doc(id) else {
+        fail fail_layer(.NotOpen, "document '$id' is not open")
+    }
+    s
+}
+
+priv fn all_layer_infos(doc: photo_doc.Document) -> std.Vec<LayerInfo> {
+    let out: std.Vec<LayerInfo> = []
+    for i in 0..doc.layers.len() {
+        out.push(photo_server.layer_info_of(i, doc.layers[i]))
+    }
+    out
+}
+
+pub layer LayerApi.Live: LayerApi needs { rpcbin.Caller, photo_server.PhotoStore } {
+    fn layer_list(document_id: str) -> std.Vec<LayerInfo> fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(document_id)?
+        all_layer_infos(s.doc)
+    }
+
+    fn layer_add_pixel(request: LayerAddPixel) -> LayerInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let name = request.name.clone() ?? "Layer ${s.doc.layers.len() + 1}"
+        let surf = if request.color is .Some(hex) {
+            let .Some(c) = photo_color.parse_hex(hex) else { fail fail_layer(.Invalid, "invalid color '$hex'") }
+            photo_raster.Surface.filled(s.doc.width, s.doc.height, c)
+        } else { photo_raster.Surface.new(s.doc.width, s.doc.height) }
+        let _ = s.doc.add_pixel_layer(name, move surf)
+        let idx = s.doc.layers.len() - 1
+        s.active_layer = idx
+        s.commit("Add Pixel Layer: $name")
+        let info = photo_server.layer_info_of(idx, s.doc.layers[idx])
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn layer_add_fill(request: LayerAddFill) -> LayerInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let name = request.name.clone() ?? "Fill Layer"
+        let content: photo_doc.FillContent = if request.gradient_from is .Some(from_hex) {
+            let c0 = photo_color.parse_hex(from_hex) ?? s.fg_color
+            let c1 = if request.gradient_to is .Some(to_hex) { photo_color.parse_hex(to_hex) ?? s.bg_color } else { s.bg_color }
+            let ang = (request.angle_deg ?? 90.0).to_f32()
+            .Gradient {
+                gradient: photo_doc.GradientFill {
+                    style: .Linear
+                    angle_deg: ang
+                    stops: [
+                        photo_doc.GradientStop { position: 0.0, color: c0 },
+                        photo_doc.GradientStop { position: 1.0, color: c1 },
+                    ]
+                }
+            }
+        } else {
+            let c = if request.color is .Some(hex) { photo_color.parse_hex(hex) ?? s.fg_color } else { s.fg_color }
+            .Solid { color: c }
+        }
+        let _ = s.doc.add_fill_layer(name, move content)
+        let idx = s.doc.layers.len() - 1
+        s.active_layer = idx
+        s.commit("Add Fill Layer: $name")
+        let info = photo_server.layer_info_of(idx, s.doc.layers[idx])
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn layer_add_shape(request: LayerAddShape) -> LayerInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let name = request.name.clone() ?? "Shape"
+        let fill_c = if request.fill is .Some(hex) { photo_color.parse_hex(hex) ?? s.fg_color } else { s.fg_color }
+        let sw = (request.stroke_width ?? 0.0).to_f32()
+        let stroke_c: Option<photo_color.Rgba8> = if sw > 0.0 {
+            .Some(if request.stroke is .Some(hex) { photo_color.parse_hex(hex) ?? photo_color.Rgba8.white() } else { photo_color.Rgba8.white() })
+        } else { .None }
+        let kind: photo_doc.VectorShapeKind = match request.shape {
+            .Rect => .Rect {
+                x: request.x.to_f32()
+                y: request.y.to_f32()
+                w: request.w.to_f32()
+                h: request.h.to_f32()
+                radius: (request.radius ?? 0.0).to_f32()
+            }
+            .Ellipse => .Ellipse {
+                cx: (request.x + request.w * 0.5).to_f32()
+                cy: (request.y + request.h * 0.5).to_f32()
+                rx: (request.w * 0.5).to_f32()
+                ry: (request.h * 0.5).to_f32()
+            }
+        }
+        let shape = photo_doc.VectorShape { kind, fill: .Some(.Solid { color: fill_c }), stroke_color: stroke_c, stroke_width: sw }
+        let _ = s.doc.add_shape_layer(name, move shape)
+        let idx = s.doc.layers.len() - 1
+        s.active_layer = idx
+        s.commit("Add Shape: $name")
+        let info = photo_server.layer_info_of(idx, s.doc.layers[idx])
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn layer_add_text(request: LayerAddText) -> LayerInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        let name = request.name.clone() ?? request.text.clone()
+        let col = if request.color is .Some(hex) { photo_color.parse_hex(hex) ?? photo_color.Rgba8.white() } else { photo_color.Rgba8.white() }
+        let data = photo_doc.TextLayerData {
+            text: request.text.clone()
+            x: (request.x ?? 24.0).to_f32()
+            y: (request.y ?? 24.0).to_f32()
+            font_size: (request.size ?? 24.0).to_f32()
+            color: col
+            bold: request.bold ?? true
+        }
+        let _ = s.doc.add_text_layer(name, move data)
+        let idx = s.doc.layers.len() - 1
+        s.active_layer = idx
+        s.commit("Add Text: $name")
+        let info = photo_server.layer_info_of(idx, s.doc.layers[idx])
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn layer_update(request: LayerUpdate) -> LayerInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        if request.index >= s.doc.layers.len() {
+            fail fail_layer(.NotFound, "layer index ${request.index} out of range")
+        }
+        if request.name is .Some(n) { s.doc.layers[request.index].name = n.clone() }
+        if request.visible is .Some(v) { s.doc.layers[request.index].visible = v }
+        if request.opacity is .Some(op) {
+            let v = if op > 1.0 { (op / 100.0).to_f32() } else { op.to_f32() }
+            s.doc.layers[request.index].opacity = photo_color.clamp01(v)
+        }
+        if request.blend_mode is .Some(m) {
+            let .Some(bm) = photo_color.parse_blend(m) else { fail fail_layer(.Invalid, "unknown blend mode '$m'") }
+            s.doc.layers[request.index].blend_mode = bm
+        }
+        if request.select ?? false { s.active_layer = request.index }
+        s.commit("Update Layer ${request.index}")
+        let info = photo_server.layer_info_of(request.index, s.doc.layers[request.index])
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn layer_duplicate(request: LayerRef) -> LayerInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        if s.doc.duplicate_layer(request.index).is_none() {
+            fail fail_layer(.NotFound, "layer index ${request.index} out of range")
+        }
+        let idx = std.num.min(request.index + 1, s.doc.layers.len() - 1)
+        s.active_layer = idx
+        s.commit("Duplicate Layer")
+        let info = photo_server.layer_info_of(idx, s.doc.layers[idx])
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+
+    fn layer_delete(request: LayerRef) -> bool fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        if !s.doc.remove_layer(request.index) {
+            fail fail_layer(.NotFound, "layer index ${request.index} out of range")
+        }
+        s.commit("Delete Layer")
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        true
+    }
+
+    fn layer_move(request: LayerMove) -> std.Vec<LayerInfo> fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        if !s.doc.move_layer(request.from_index, request.to_index) {
+            fail fail_layer(.Invalid, "cannot move layer ${request.from_index} -> ${request.to_index}")
+        }
+        s.active_layer = request.to_index
+        s.commit("Move Layer")
+        let infos = all_layer_infos(s.doc)
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        infos
+    }
+
+    fn layer_set_style(request: LayerStyleRequest) -> LayerInfo fails { rpcbin.Fault } {
+        photo_server.require_caller()?
+        let s = load_session(request.document_id)?
+        if request.index >= s.doc.layers.len() {
+            fail fail_layer(.NotFound, "layer index ${request.index} out of range")
+        }
+        let col = if request.color is .Some(hex) { photo_color.parse_hex(hex) ?? photo_color.Rgba8.black() } else { photo_color.Rgba8.black() }
+        match request.style {
+            .DropShadow => {
+                s.doc.layers[request.index].styles.drop_shadow = photo_doc.DropShadowEffect {
+                    enabled: true
+                    color: col
+                    distance: (request.distance ?? 8.0).to_f32()
+                    blur_radius: (request.blur ?? 8.0).to_f32()
+                    opacity: photo_color.clamp01((request.opacity ?? 0.65).to_f32())
+                    angle_deg: (request.angle ?? 120.0).to_f32()
+                }
+            }
+            .OuterGlow => {
+                let glow_col = if request.color is .Some(hex) { photo_color.parse_hex(hex) ?? photo_color.Rgba8.rgb(255, 220, 130) } else { photo_color.Rgba8.rgb(255, 220, 130) }
+                s.doc.layers[request.index].styles.outer_glow = photo_doc.GlowEffect {
+                    enabled: true
+                    color: glow_col
+                    blur_radius: (request.blur ?? 10.0).to_f32()
+                    opacity: photo_color.clamp01((request.opacity ?? 0.75).to_f32())
+                }
+            }
+            .Stroke => {
+                let st_col = if request.color is .Some(hex) { photo_color.parse_hex(hex) ?? photo_color.Rgba8.white() } else { photo_color.Rgba8.white() }
+                s.doc.layers[request.index].styles.stroke = photo_doc.StrokeEffect {
+                    enabled: true
+                    color: st_col
+                    size: (request.size ?? 2.0).to_f32()
+                    opacity: photo_color.clamp01((request.opacity ?? 1.0).to_f32())
+                }
+            }
+        }
+        s.commit("Set Layer Style")
+        let info = photo_server.layer_info_of(request.index, s.doc.layers[request.index])
+        let _ = photo_server.PhotoStore.put_doc(request.document_id, move s)
+        info
+    }
+}

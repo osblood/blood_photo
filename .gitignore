@@ -8,6 +8,10 @@ target/
 *.dylib
 *.dSYM/
 
+# Generated RPC bindings, embedded service metadata, and commit stamp (`make gen` / `make stamp`)
+/server/gen/
+/server/stamp.blood
+
 # Lab
 .hero/
 .lab-build.lock

@@ -1,6 +1,6 @@
 /// Native GPU PoraUI desktop workspace for Blood Photo (`hphoto`):
 /// Top Toolbar, Left Tool Rail + Swatches, Center Live Canvas Viewport, Right Inspector (Layers/Adjust/Filters/Stats), and Status Bar.
-namespace hphoto
+namespace hphoto_ui
 
 priv fn draw_topbar(s: Model, mut v: ui.View<Msg>) {
     let t = s.theme

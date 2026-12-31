@@ -1,0 +1,8 @@
+# blood_photo.edit — error types
+
+FailedKind = "not_open" | "invalid" | "command_failed" | "unauthorized"
+
+Failed = {
+  kind: FailedKind
+  detail: str
+}

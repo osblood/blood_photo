@@ -1,0 +1,17 @@
+O:
+format      = "hero.service/1"
+name        = "blood_photo"
+title       = "Blood Photo"
+line        = "Non-destructive raster photo editing, layered compositing, adjustments, filters, and multi-format export for people and agents"
+description = "Creates, opens, edits, composites, filters, and exports layered raster images (.bphoto, .psd, .ora, PNG, JPEG, QOI, TGA, PPM, BMP, GIF, WebP, SVG) headlessly over binary RPC."
+status      = "construction"
+tags        = ["photo", "image", "raster", "creative"]
+
+[[programs]]
+name = "hphoto"
+kind = "daemon"
+dir  = "server"
+line = "Headless binary RPC server (--server) and imaging command-line tool."
+
+[run]
+args = ["--server"]

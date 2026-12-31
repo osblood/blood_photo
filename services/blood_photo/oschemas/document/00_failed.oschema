@@ -1,0 +1,8 @@
+# blood_photo.document — error types
+
+FailedKind = "io" | "format" | "not_open" | "not_found" | "invalid" | "unauthorized"
+
+Failed = {
+  kind: FailedKind
+  detail: str
+}

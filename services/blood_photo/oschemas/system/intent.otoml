@@ -1,0 +1,12 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_photo"
+domain  = "system"
+summary = "Liveness ping and health metrics for blood_photo."
+
+purposes = [
+  "check if blood_photo is running",
+  "ping the blood_photo service",
+  "get blood_photo health and open document count",
+]

@@ -1,0 +1,111 @@
+/// `hphoto` headless entry point: OSchema binary RPC daemon (`--server`), Hero service lifecycle
+/// (`--start`, `--stop`, `--restart`, `--status`, `--logs`, `--meta`, `--version`), and imaging CLI.
+/// Links ZERO UI/GPU/window libraries.
+namespace photo_server
+
+priv const ABOUT_LINE: str = "Non-destructive raster photo editor & headless OSchema RPC imaging service"
+
+priv const OWN_HELP: str = "
+  --server [NAME]          run the headless binary RPC server (default service: blood_photo)
+  info <FILE> [--json]     inspect image/document dimensions and layers
+  convert <IN> <OUT>       convert between PSD, ORA, bphoto, PNG, JPEG, QOI, TGA, PPM, BMP, GIF
+  new <OUT> [--demo]       create a blank canvas or layered Sunset Coast demo
+  run <IN> --cmd ...       execute non-destructive command pipeline headlessly
+  batch --actions <JSON>   batch process a directory of images
+  commands [--json]        list all 61 registered photo_engine commands
+"
+
+priv fn about(carried: rpcbin.Carried) -> command_line.About {
+    command_line.About {
+        name: SERVICE_NAME
+        version: SERVICE_VERSION
+        line: ABOUT_LINE
+        commit: COMMIT
+        own: OWN_HELP
+        carried: carried.clone()
+    }
+}
+
+pub bundle AllDomains = {
+    photo_server.document.DocumentApi.Live,
+    photo_server.layer.LayerApi.Live,
+    photo_server.edit.EditApi.Live,
+    photo_server.system.SystemApi.Live,
+}
+
+priv layer App: rpcbin.Handler needs { PhotoStore, std.sys.Fs } {
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        provide { rpcbin.Caller.Is(who) } {
+            provide { AllDomains } {
+                rpc_dispatch(index, who, params)?
+            }
+        }
+    }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } {
+        provide { rpcbin.Caller.Is(who) } {
+            provide { AllDomains } {
+                rpc_follow(index, who, query)?
+            }
+        }
+    }
+}
+
+/// Separate function so `PhotoStore.Memory` borrows the Mutex as a `view` parameter.
+priv fn serve_with(
+    server: rpcbin.Server,
+    mu: std.sync.Mutex<WorkspaceState>,
+    bus: rpcbin.Bus,
+    watch: std.sys.SignalWatcher,
+) -> u8
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+{
+    provide { PhotoStore.Memory(mu) } {
+        provide { App } {
+            rpcbin.serve_until_told(server, bus, watch)
+        }
+    }
+}
+
+priv fn run_server(service_name: str, about: command_line.About) -> u8
+    needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+{
+    // Open signal watcher before spawning any worker tasks (see blood_use).
+    let watch = rpcbin.stop_signals() catch { e => {
+        std.sys.Stdio.eprintln("signals: ${e.kind}")
+        return 1
+    } }
+    let server = rpcbin.Server {
+        path: rpcbin.socket_of(service_name)
+        router: rpcbin.router()
+        service: service_name.clone()
+        version: SERVICE_VERSION
+        commit: about.commit_bytes()
+        methods: rpc_methods(service_name)
+        carried: about.carried.clone()
+    }
+    let bus = rpcbin.Bus.new()
+    let mu: std.sync.Mutex<WorkspaceState> = std.sync.Mutex.new(WorkspaceState.new())
+    let code = serve_with(server, mu, bus, watch)
+    let _ = std.sync.Mutex.into_inner(move mu)
+    rpcbin.Bus.close(move bus)
+    std.sys.Signals.close(move watch) ?? ()
+    code
+}
+
+/// Run the headless Blood Photo RPC server or CLI.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Inside } {
+        let args = std.os.args()
+        let ab = about(carried())
+        // Standard Hero service commands (--start, --stop, --status, --logs, --meta, --version, --help, bare invocation).
+        if command_line.standard(ab, args) is .Some(code) { return code }
+        if args[0] == "--server" {
+            let svc = if args.len() >= 2 { args[1].clone() } else { SERVICE_NAME }
+            if args.len() > 2 { return command_line.wrong_command(SERVICE_NAME) }
+            return run_server(svc, ab)
+        }
+        // Headless imaging CLI subcommands (info, convert, new, run, batch, commands).
+        if try_run_cli(args.view_of()) is .Some(code) { return code }
+        command_line.wrong_command(SERVICE_NAME)
+    }
+}

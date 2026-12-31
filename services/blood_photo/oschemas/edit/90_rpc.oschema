@@ -1,0 +1,16 @@
+# blood_photo.edit — adjustments, filters, painting, selections, command runner, and histogram RPCs
+
+service EditService {
+  version: "0.1.0"
+  description: "Apply non-destructive adjustments, pixel filters, brush strokes, selections, batch commands, and histogram analysis."
+  auth: enforced
+
+  adjust_add(request: AdjustAdd)           -> EditResult          error: Failed @auth("photo.edit") # add a live non-destructive adjustment layer
+  filter_apply(request: FilterApply)       -> EditResult          error: Failed @auth("photo.edit") # run a blur, sharpen, stylize, distort, lens, or render filter on the active layer
+  paint_stroke(request: PaintStroke)       -> EditResult          error: Failed @auth("photo.edit") # paint a deterministic brush stroke on the active layer
+  selection_set(request: SelectionSet)     -> EditResult          error: Failed @auth("photo.edit") # create, feather, invert, or clear the active selection mask
+  command_exec(request: CommandExec)       -> CommandExecResult   error: Failed @auth("photo.edit") # execute any registered photo_engine JSON command
+  command_batch(request: CommandBatch)     -> [CommandExecResult] error: Failed @auth("photo.edit") # execute a sequence of photo_engine commands
+  command_list()                           -> [CommandSpec]                     @auth("photo.edit") @readonly # list all 61 registered engine commands
+  histogram_compute(document_id: str)      -> HistogramSummary    error: Failed @auth("photo.edit") @readonly # compute composite luminance histogram and statistics
+}

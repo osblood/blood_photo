@@ -1,5 +1,5 @@
 /// Elm-style Model, Msg, and scene factories for the Blood Photo (`hphoto`) desktop editor.
-namespace hphoto
+namespace hphoto_ui
 
 @derive(Copy, Eq)
 pub enum RightTab {
