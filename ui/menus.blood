@@ -53,6 +53,7 @@ pub fn menu_items(s: Model, menu: u64) -> Vec<MenuItem> {
             go("Save", .RequestSave, "⌘S"),
             go("Save As…", .SaveAs, "⇧⌘S"),
             go("Export As…", .StartExport, "⌥⇧⌘S"),
+            go("Quick Export as PNG", .QuickExportPng),
             line(),
             go("Open Sunset Demo", .NewDemoDoc),
         ]
@@ -80,6 +81,7 @@ pub fn menu_items(s: Model, menu: u64) -> Vec<MenuItem> {
             run("Desaturate", "adjust.desaturate", "⇧⌘U"),
             run("Invert Colors", "adjust.invert", "⌘I"),
             line(),
+            go("Image & Canvas…", .OpenModal(.ImageCanvas)),
             ask("Image Size", "document.resize"),
             ask("Canvas Size", "document.canvasSize"),
             run("Crop to Selection", "document.cropToSelection", "", none),
@@ -93,6 +95,8 @@ pub fn menu_items(s: Model, menu: u64) -> Vec<MenuItem> {
         ]
         3 => [
             go("New Layer", .AddPixelLayer, "⇧⌘N"),
+            go("New Shape Layer", .AddShapeLayer),
+            go("New Polygon Layer", .AddPolygonLayer),
             run("Layer via Copy", "layer.viaCopy", "⌘J"),
             go("Duplicate Layer", .DuplicateLayer),
             go("Rename Layer…", .OpenModal(.Rename)),
@@ -155,6 +159,9 @@ pub fn menu_items(s: Model, menu: u64) -> Vec<MenuItem> {
             go("Zoom Out", .ZoomOut, "⌘−"),
             go("Fit on Screen", .ZoomFit, "⌘0"),
             go("100%", .ZoomReset, "⌘1"),
+            line(),
+            go(if s.show_grid { "Hide Grid" } else { "Show Grid" }, .ToggleGrid),
+            go(if s.show_guides { "Hide Guides" } else { "Show Guides" }, .ToggleGuides),
             line(),
             go("Command Palette…", .ToggleCommandPalette, "⌘K"),
             go(if s.dark { "Light Appearance" } else { "Dark Appearance" }, .ToggleTheme),

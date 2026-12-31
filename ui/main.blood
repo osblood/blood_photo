@@ -1,7 +1,7 @@
 /// Entry point for `hphoto_ui`: PoraUI native GPU desktop photo studio, real filesystem I/O, and full-res GPU snapshots.
 namespace hphoto_ui
 
-const SCENES: [str; 12] = ["menu", "blend", "filter_dialog", "stroke", "editor", "adjustments", "filters", "color", "export_modal", "open_modal", "styles_modal", "empty"]
+const SCENES: [str; 14] = ["menu", "blend", "filter_dialog", "stroke", "editor", "type_edit", "adjustments", "filters", "color", "image_modal", "export_modal", "open_modal", "styles_modal", "empty"]
 
 priv fn flag_val(args: [str], flag: str) -> Option<str> {
     for i in 0..args.len() {

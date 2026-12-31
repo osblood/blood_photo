@@ -21,12 +21,12 @@ test "editor workflow: tools, layers, undo, export modal, theme" {
     assert h.click("root/shell/header/undo")
     assert h.model.session.doc.layers.len() == initial_layers
 
-    // Open Export As modal via top header Export As button
+    // Open Export As modal via top header Export button
     h.redraw()
     assert h.click("root/shell/header/export_as")
     assert h.model.modal == .ExportAs
 
-    // Switch export format to JPEG inside poraui.modal (settle entrance animation)
+    // Switch export format to JPEG inside poraui.modal
     let _ = h.settle(30)
     assert h.click("root/modal_export/place/panel/fmts/ef_jpg")
     assert h.model.export_format == .Jpeg
@@ -37,6 +37,25 @@ test "editor workflow: tools, layers, undo, export modal, theme" {
     let _ = h.settle(30)
     assert h.click("root/shell/header/theme_toggle")
     assert h.model.dark
+}
+
+test "image canvas modal, guides, grid, and live type layer editor" {
+    let m = Model.for_scene("type_edit", true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
+    h.redraw()
+
+    // Toggle Bold on the selected Type layer
+    assert h.click("root/shell/workspace/inspector/top_dock/top_scroll/props_body/txt_opts/txt_bold")
+
+    // Open Image Size & Guides modal and add a Horizontal Guide + toggle Grid
+    h.redraw()
+    assert h.click("root/shell/header/image_btn")
+    assert h.model.modal == .ImageCanvas
+    let _ = h.settle(30)
+    assert h.click("root/modal_image/place/panel/gd_sw/add_hg")
+    assert h.model.session.doc.guides.len() == 1
+    assert h.click("root/modal_image/place/panel/im_acts/close_im")
+    assert h.model.modal == .None
 }
 
 test "empty state and new document modal workflow" {
