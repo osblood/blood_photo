@@ -19,17 +19,6 @@ hphoto --version                 # print version and Git commit hash
 
 `hero_router` automatically exposes every binary RPC method over JSON-RPC and MCP without any HTTP or JSON server code inside `hphoto`.
 
-## OSchema Contract Domains
-
-The service contract lives in `services/blood_photo/oschemas/` (with `service.otoml` and per-domain `intent.otoml` files) and compiles into `server/gen/` via `make gen` (`blood_oschema`).
-
-| Domain | Service | Methods | Responsibilities |
-|---|---|---|---|
-| `document` | `DocumentService` | 12 | `document_create`, `document_open`, `document_list`, `document_info`, `document_save`, `document_export`, `document_resize`, `document_crop`, `document_transform`, `document_flatten`, `document_undo`, `document_close` |
-| `layer` | `LayerService` | 10 | `layer_list`, `layer_add_pixel`, `layer_add_fill`, `layer_add_shape`, `layer_add_text`, `layer_update`, `layer_duplicate`, `layer_delete`, `layer_move`, `layer_set_style` |
-| `edit` | `EditService` | 8 | `adjust_add`, `filter_apply`, `paint_stroke`, `selection_set`, `command_exec`, `command_batch`, `command_list`, `histogram_compute` |
-| `system` | `SystemService` | 2 | `ping`, `health` (version, open document count, total layers, registered command count) |
-
 ## Embedded Metadata and Verification
 
 `make gen` packs all files under `services/blood_photo/` into `server/gen/carried.*`, allowing `hero_router` and `hphoto --meta` to inspect schemas and intents straight from the compiled binary without a repository checkout.
@@ -42,3 +31,5 @@ make test-server  # run all 4 OSchema domains end-to-end against std.sys.MemFs
 make release      # build optimized headless target/hphoto
 ldd target/hphoto # confirm zero GUI/Vulkan/X11 shared library dependencies
 ```
+
+!!oschemas path:../../services/blood_photo/oschemas order:document,layer,edit,system name:'OSchema Contract Domains'

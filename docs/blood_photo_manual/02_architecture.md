@@ -2,6 +2,20 @@
 
 Blood Photo separates pure, hostless imaging libraries under `lib/` from two thin executables: `server/` (`hphoto`, headless CLI and OSchema binary RPC daemon) and `ui/` (`hphoto_ui`, native GPU PoraUI desktop studio). Every core imaging package is pure Blood with explicit capability bounds, enabling deterministic unit testing with zero GPU or display dependencies.
 
+```mindmap
+# Blood Photo
+- Core (lib/)
+  - photo_color & photo_raster
+  - photo_doc & photo_compose
+  - photo_io & photo_engine
+- Server (server/)
+  - hphoto CLI
+  - OSchema RPC (4 domains)
+- Studio (ui/)
+  - hphoto_ui (PoraUI GPU)
+  - Elm Model & deferred I/O
+```
+
 ## Package Layout
 
 Repo-owned libraries are listed in `lib.own` and committed to Git, while shared Hero and PoraUI packages are mirrored from `../blood_lib` and `../poraui` via `lib.mk`.

@@ -17,7 +17,7 @@ Every `photo_doc.Layer` carries visibility, opacity (`0.0..=1.0`), fill opacity,
 
 ## Blend Modes
 
-`photo_color.BlendMode` implements all 34 PhotoCraft modes (28 Photoshop + 6 Paint.NET) following ISO 32000-2 and Photoshop formulas, with canonical keys, labels, SVG/ORA mappings, and 4-byte PSD `8BIM` keys. Click the blend mode button at the top of the **Layers** panel to pick any mode from the scrollable blend popover.
+`photo_color.BlendMode` implements 34 industry-standard blend modes (28 Photoshop + 6 Paint.NET) following ISO 32000-2 and Photoshop formulas, with canonical keys, labels, SVG/ORA mappings, and 4-byte PSD `8BIM` keys. Click the blend mode button at the top of the **Layers** panel to pick any mode from the scrollable blend popover.
 
 | Group | Modes |
 |---|---|
@@ -33,6 +33,7 @@ Every `photo_doc.Layer` carries visibility, opacity (`0.0..=1.0`), fill opacity,
 
 `photo_doc.LayerStyles` attaches non-destructive effects that update automatically whenever layer pixels, shapes, or text change. Open the **Layer Style** modal from `Layer > Layer Style…` or the `Styles...` button in the `Props` tab.
 
+<!-- mdbooklet:image width="100%" align="center" caption="Layer Style modal with live controls for Drop Shadow, Inner Shadow, Outer Glow, Inner Glow, Stroke, Color Overlay, Bevel & Emboss, and Copy/Paste Style" -->
 ![Layer Styles modal with live effects and Copy/Paste](img/styles_modal_light.png)
 
 All 7 effects are controllable live with master enable/disable and **Copy Style / Paste Style** across layers:

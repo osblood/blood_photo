@@ -24,19 +24,21 @@ priv fn has_flag(args: [str], flag: str) -> bool {
 }
 
 pub fn print_help() needs { std.sys.Stdio } {
-    println("hphoto $VERSION — Blood Photo (native photo editor & headless imaging engine)")
+    println("hphoto $VERSION — Blood Photo headless imaging CLI & OSchema binary RPC daemon")
     println("")
     println("USAGE:")
-    println("  hphoto [FILE]                                     Open desktop editor (optionally loading FILE)")
+    println("  hphoto --server [NAME]                            Run foreground binary RPC daemon (default: blood_photo)")
+    println("  hphoto --start | --stop | --restart | --status    Manage background daemon under hero_proc")
+    println("  hphoto --logs [-n 200] | --meta | --version       Inspect daemon logs, embedded schemas, or version")
     println("  hphoto info <FILE> [--json]                       Inspect image/document dimensions and layers")
     println("  hphoto convert <IN> <OUT> [--format EXT] [--quality 1-100]")
     println("  hphoto new <OUT> [--width W] [--height H] [--fill #RRGGBB] [--demo]")
     println("  hphoto run <IN> (--cmd ID [--params JSON])... --out <OUT> [--quality 1-100]")
     println("  hphoto batch --actions <JSON> --in <DIR> --out <DIR> [--format EXT] [--quality 1-100]")
-    println("  hphoto commands [--json]                          List all registered engine commands")
-    println("  hphoto --list-scenes | --scene NAME --snap F.png  Headless PoraUI visual snapshot")
-    println("  hphoto --debug NAME                               Run live window with ui_debug socket")
-    println("  hphoto --version | --help")
+    println("  hphoto commands [--json]                          List all registered photo_engine commands")
+    println("")
+    println("DESKTOP STUDIO:")
+    println("  hphoto_ui [FILE]                                  Launch the native GPU Blood Photo desktop studio")
 }
 
 /// Dispatch CLI subcommands. Returns `.Some(exit_code)` when handled, or `.None` to launch GUI/capture.

@@ -13,23 +13,24 @@ Both **Open (`⌘O`)** and **Save As / Export As (`⇧⌘S` / `⌥⇧⌘S`)** sh
 - **Scale, Quality & Size Estimate**: Export As offers live `Scale %` (`25%`–`200%`), JPEG `Quality` (`10`–`100`), output pixel dimensions, and estimated byte size before writing.
 - **Unsaved Work & Flat-File Protection**: opening a new document or demo while dirty triggers a `Save your changes?` prompt (`Don't Save` / `Cancel` / `Save…`). Pressing **Save (`⌘S`)** on a multi-layer document whose path is a flat format (such as `.png`) automatically opens **Save As** defaulting to `.bphoto` so layers are never silently discarded.
 
+<!-- mdbooklet:image width="100%" align="center" caption="Export As file browser with Places sidebar, clickable breadcrumbs, format badges, Scale/Quality sliders, and live byte-size estimate" -->
 ![Export As file browser with Places, breadcrumbs, format selector, and live size estimate](img/export_modal_light.png)
 
 ## Supported Formats
 
-| Format | Extension(s) | Read | Write | Layered | Implementation |
-|---|---|---|---|---|---|
-| Blood Photo Project | `.bphoto`, `.pcraft` | Yes | Yes | Full (all kinds, masks, styles, adjustments) | ZIP + `manifest.json` + PNG streams |
-| Photoshop Document | `.psd` | Yes | Yes | Yes (8BIM records, blend keys, PackBits RLE) | Pure Blood binary PSD v1 codec |
-| OpenRaster | `.ora` | Yes | Yes | Yes (layers, groups, blend ops, thumbnail) | ZIP + `stack.xml` + PNG layers |
-| PNG | `.png` | Yes | Yes | Flat | Blood first-party `image` |
-| JPEG | `.jpg`, `.jpeg` | Yes | Yes | Flat (configurable `--quality`) | Blood first-party `image` |
-| BMP / GIF | `.bmp`, `.gif` | Yes | Yes | Flat | Blood first-party `image` |
-| WebP | `.webp` | Yes | — | Flat | Blood first-party `image` |
-| SVG | `.svg` | Yes | — | Rasterized on import | Blood first-party `svg` |
-| Quite OK Image | `.qoi` | Yes | Yes | Flat (lossless RGBA) | Pure Blood QOI codec |
-| Truevision TGA | `.tga` | Yes | Yes | Flat (24/32-bit) | Pure Blood TGA codec |
-| Netpbm PPM | `.ppm`, `.pnm` | Yes | Yes | Flat (binary P6) | Pure Blood PPM codec |
+| Format | Extension(s) | Access | Layered | Implementation |
+|---|---|---|---|---|
+| Blood Photo Project | `.bphoto`, `.pcraft` | Read / Write | Full (all kinds, masks, styles, adjustments) | ZIP + `manifest.json` + PNG streams |
+| Photoshop Document | `.psd` | Read / Write | Yes (8BIM records, blend keys, PackBits RLE) | Pure Blood binary PSD v1 codec |
+| OpenRaster | `.ora` | Read / Write | Yes (layers, groups, blend ops, thumbnail) | ZIP + `stack.xml` + PNG layers |
+| PNG | `.png` | Read / Write | Flat | Blood first-party `image` |
+| JPEG | `.jpg`, `.jpeg` | Read / Write | Flat (configurable `--quality`) | Blood first-party `image` |
+| BMP / GIF | `.bmp`, `.gif` | Read / Write | Flat | Blood first-party `image` |
+| WebP | `.webp` | Read only | Flat | Blood first-party `image` |
+| SVG | `.svg` | Read only | Rasterized on import | Blood first-party `svg` |
+| Quite OK Image | `.qoi` | Read / Write | Flat (lossless RGBA) | Pure Blood QOI codec |
+| Truevision TGA | `.tga` | Read / Write | Flat (24/32-bit) | Pure Blood TGA codec |
+| Netpbm PPM | `.ppm`, `.pnm` | Read / Write | Flat (binary P6) | Pure Blood PPM codec |
 
 ## CLI Subcommands (`hphoto`)
 

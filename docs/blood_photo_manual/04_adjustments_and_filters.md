@@ -6,13 +6,14 @@ Blood Photo ships 17 non-destructive adjustment types, 3 automatic tone analyzer
 
 When you choose a parameterized adjustment or filter from the **Adjust** tab, **Filter** tab, **Image / Filter / Select** menus, or the **Command Palette (`⌘K`)**, Blood Photo opens a non-dimmed parameter dialog over the canvas. Adjusting any slider re-renders a trial composite onto the canvas immediately—without mutating your document or history—until you click **OK**. Clicking **Cancel** restores the canvas cleanly with zero history pollution.
 
+<!-- mdbooklet:image width="100%" align="center" caption="Non-dimmed Gaussian Blur parameter dialog rendering a real-time trial preview directly on the canvas" -->
 ![Live Gaussian Blur preview dialog over the canvas](img/filter_dialog_light.png)
 
 ## Non-Destructive Adjustments
 
 | Adjustment | Key Parameters | Implementation |
 |---|---|---|
-| Brightness/Contrast | `brightness`, `contrast` | Smooth contrast curve around mid-gray (`0.5`) |
+| Brightness / Contrast | `brightness`, `contrast` | Smooth contrast curve around mid-gray (`0.5`) |
 | Levels | `in_black`, `gamma`, `in_white` | Black/white input clamping, gamma midtone, output remapping |
 | Curves | `lift`, `mid`, `gain` / channel knots | 256-entry LUT built from Blood's monotonic `color.Curve` spline |
 | Exposure | `exposure` (stops), `offset`, `gamma` | `2^exposure` stop multiplier + offset + gamma transfer |
@@ -26,12 +27,13 @@ When you choose a parameterized adjustment or filter from the **Adjust** tab, **
 | Invert / Desaturate | none | Channel complement / Rec.709 luminance desaturation |
 | Posterize / Threshold | `levels` (2..32) / `level` (0..255) | Uniform quantization / binary luma threshold |
 | Gradient Map | `stops`, `reverse` | Maps pixel luminance onto arbitrary color stops |
-| Shadows/Highlights | `shadows`, `highlights` | Quadratic shadow recovery and highlight roll-off |
+| Shadows / Highlights | `shadows`, `highlights` | Quadratic shadow recovery and highlight roll-off |
 
 ## Histogram, Auto Corrections, and Preset Actions
 
 The **Hist** tab displays a live 32-bucket RGB + Luminance area chart alongside **Mean**, **StdDev**, and **Median** luminance readouts and one-click **Auto Tone** and **Equalize** buttons.
 
+<!-- mdbooklet:image width="100%" align="center" caption="Live RGB and Luminance Histogram tab with Mean, StdDev, and Median readouts plus one-click Auto Tone and Equalize" -->
 ![RGB and Luminance Histogram tab with statistics](img/adjustments_light.png)
 
 In addition to `adjust.autoTone`, `adjust.autoContrast`, and `adjust.equalize`, the **Adjust** tab provides three multi-step preset actions:

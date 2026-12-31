@@ -14,6 +14,7 @@ The window is organized into five studio regions:
    - **Top Dock (5 tabs)**: **Props** (context-aware editor for Curves, Adjustments, Type, Shape, Fill, or Pixel layers), **Adjust** (all non-destructive adjustment layers, Auto Tone/Contrast/Equalize, and preset actions), **Hist** (RGB + Luminance histogram and stats), **Filter** (12 quick filter launchers), and **Color** (HSB `color_area`, Hue `color_slider`, Hex `color_field`, studio swatches, and `+ Solid Fill` / `+ Gradient Fill`).
    - **Bottom Dock (2 tabs)**: **Layers** (blend mode popover, opacity slider, visibility toggles, thumbnails, badges for Lock/`M`/`fx`, and bottom action bar) and **History** (Undo/Redo buttons plus one-click jump to any recorded state).
 
+<!-- mdbooklet:image width="100%" align="center" caption="Color Studio tab featuring the HSB color picker area, Hue slider, Hex input, studio swatches, and one-click Solid/Gradient Fill layer creation" -->
 ![Color Studio tab with HSB color area, hue slider, hex input, and swatches](img/color_light.png)
 
 ## Keyboard Shortcuts
