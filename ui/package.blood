@@ -1,4 +1,4 @@
-/// `hphoto_ui`: native GPU photo editor desktop window on BloodHeroUI (PoraUI).
+/// `hphoto_ui`: native GPU photo editor desktop window on BloodHeroUI (PoraUI), styled in line with PhotoCraft.
 Package {
     name: "hphoto_ui"
     entry: "hphoto_ui.main"
@@ -10,6 +10,7 @@ Package {
         Dep { name: "photo_compose", source: .Path { path: "../lib/photo_compose" } }
         Dep { name: "photo_io", source: .Path { path: "../lib/photo_io" }, caps: [.Fs] }
         Dep { name: "photo_engine", source: .Path { path: "../lib/photo_engine" }, caps: [.Fs] }
+        Dep { name: "image", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "poraui.core" }

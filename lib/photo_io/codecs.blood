@@ -27,6 +27,7 @@ pub enum Format {
 pub struct ExportOptions {
     pub format: Option<Format> = .None
     pub quality: u32 = 90
+    pub scale: f32 = 1.0
 }
 
 pub fn Format.ext(f: Format) -> str {
@@ -412,16 +413,44 @@ pub fn open_document(path: str) -> photo_doc.Document needs { std.sys.Fs } fails
 /// Save or export a `Document` to `path` (detecting format from extension or `options.format`).
 pub fn save_document(doc: photo_doc.Document, path: str, options: ExportOptions) needs { std.sys.Fs } fails { Error } {
     let fmt = options.format ?? format_from_path(path) ?? .Png
+    let scale = std.f32.clamp(options.scale, 0.1, 4.0)
     let out: Vec<u8> = match fmt {
         .Bphoto => encode_bphoto(doc)?
         .Ora => encode_ora(doc)?
         .Psd => encode_psd(doc)
         _ => {
             let merged = photo_compose.composite_document(doc)
-            encode_surface(merged, fmt, options.quality)?
+            let final_surf = if std.f32.abs(scale - 1.0) > 0.01 {
+                let nw = std.num.max(1u32, (merged.width.to_f32() * scale).to_u32())
+                let nh = std.num.max(1u32, (merged.height.to_f32() * scale).to_u32())
+                merged.resize(nw, nh, .Bilinear)
+            } else { merged }
+            encode_surface(final_surf, fmt, options.quality)?
         }
     }
     std.sys.Fs.write(path, out) catch { e => fail Error { message: "Cannot write '$path': ${e.kind}" } }
+}
+
+/// Fast approximate output byte size for the Export As live readout.
+pub fn estimate_export_bytes(doc: photo_doc.Document, fmt: Format, quality: u32, scale: f32) -> u64 {
+    let s = std.f32.clamp(scale, 0.1, 4.0)
+    let w = std.num.max(1u64, (doc.width.to_f32() * s).to_u64())
+    let h = std.num.max(1u64, (doc.height.to_f32() * s).to_u64())
+    let pixels = w * h
+    match fmt {
+        .Png => pixels * 2
+        .Jpeg => {
+            let q = std.num.clamp(quality, 10u32, 100u32).to_u64()
+            std.num.max(4096u64, pixels * q / 160)
+        }
+        .Bmp | .Tga => pixels * 4 + 128
+        .Ppm => pixels * 3 + 32
+        .Qoi => pixels * 2
+        .Psd => pixels * 4 * std.num.max(1u64, doc.layers.len()) / 2 + 4096
+        .Ora => pixels * 2 * std.num.max(1u64, doc.layers.len()) / 2 + 2048
+        .Bphoto => pixels * 2 * std.num.max(1u64, doc.layers.len()) / 2 + 1024
+        _ => pixels * 2
+    }
 }
 
 priv fn base_name(path: str) -> str {

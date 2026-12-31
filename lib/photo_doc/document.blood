@@ -307,6 +307,12 @@ pub fn History.redo(mut h: History) -> Option<Document> {
     .Some(h.entries[h.cursor].snapshot.clone())
 }
 
+pub fn History.jump_to(mut h: History, idx: u64) -> Option<Document> {
+    if idx >= h.entries.len() { return .None }
+    h.cursor = idx
+    .Some(h.entries[idx].snapshot.clone())
+}
+
 pub fn History.labels(h: History) -> Vec<str> {
     let out: Vec<str> = []
     for e in h.entries { out.push(e.label.clone()) }

@@ -1,13 +1,183 @@
-/// Entry point for `hphoto_ui`: native GPU desktop photo editor and `poraui.capture` visual QA.
+/// Entry point for `hphoto_ui`: PoraUI native GPU desktop photo studio, real filesystem I/O, and full-res GPU snapshots.
 namespace hphoto_ui
 
-priv fn wants_capture(args: [str]) -> bool {
-    for a in args {
-        if a == "--list-scenes" || a == "--scene" || a == "--snap" || a == "--strip" || a == "--trace" || a == "--out" || a == "--video" {
-            return true
+const SCENES: [str; 8] = ["editor", "adjustments", "filters", "color", "export_modal", "open_modal", "styles_modal", "empty"]
+
+priv fn flag_val(args: [str], flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+priv fn has_flag(args: [str], flag: str) -> bool {
+    for a in args { if a == flag { return true } }
+    false
+}
+
+priv fn parse_size(raw: str) -> (u32, u32) {
+    let parts = raw.split("x")
+    if parts.len() == 2 {
+        let w = (std.num.parse_u64(parts[0]) ?? 1280).to_u32()
+        let h = (std.num.parse_u64(parts[1]) ?? 820).to_u32()
+        return (std.num.clamp(w, 320u32, 4096u32), std.num.clamp(h, 240u32, 4096u32))
+    }
+    (1280u32, 820u32)
+}
+
+priv fn format_tag_for(name: str) -> Option<str> {
+    let low = std.text.ascii_lower_str(name)
+    if low.ends_with(".bphoto") { return .Some("BPHOTO") }
+    if low.ends_with(".psd") { return .Some("PSD") }
+    if low.ends_with(".ora") { return .Some("ORA") }
+    if low.ends_with(".png") { return .Some("PNG") }
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") { return .Some("JPEG") }
+    if low.ends_with(".qoi") { return .Some("QOI") }
+    if low.ends_with(".tga") { return .Some("TGA") }
+    if low.ends_with(".ppm") { return .Some("PPM") }
+    if low.ends_with(".bmp") { return .Some("BMP") }
+    if low.ends_with(".webp") { return .Some("WEBP") }
+    if low.ends_with(".gif") { return .Some("GIF") }
+    if low.ends_with(".svg") { return .Some("SVG") }
+    .None
+}
+
+priv fn join_path(dir: str, name: str) -> str {
+    if dir == "." || dir.is_empty() { return name.clone() }
+    if dir.ends_with("/") { return "$dir$name" }
+    "$dir/$name"
+}
+
+priv fn read_dir_entries(dir: str) -> Vec<DirItem> needs { std.sys.Fs } {
+    let out: Vec<DirItem> = []
+    let raw = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return out }
+    // Directories first (non-hidden), then supported image/document files.
+    for e in raw {
+        if e.name.starts_with(".") { continue }
+        if e.kind == .Dir {
+            out.push(DirItem { name: e.name.clone(), full_path: join_path(dir, e.name), is_dir: true, format_tag: "DIR" })
         }
     }
-    false
+    for e in raw {
+        if e.name.starts_with(".") || e.kind == .Dir { continue }
+        if format_tag_for(e.name) is .Some(tag) {
+            out.push(DirItem { name: e.name.clone(), full_path: join_path(dir, e.name), is_dir: false, format_tag: tag })
+        }
+    }
+    out
+}
+
+priv fn process_io_task(mut s: Model) -> bool needs { std.sys.Fs } {
+    let .Some(task) = std.mem.take(mut s.pending_io) else { return false }
+    match task {
+        .ListDir(dir) => {
+            s.dir_entries = read_dir_entries(dir)
+            s.status = "Browsing $dir (${s.dir_entries.len()} items)"
+        }
+        .OpenFile(path) => {
+            match (try photo_engine.Session.from_file(path)) {
+                .Ok(sess) => {
+                    let w = sess.doc.width
+                    let h = sess.doc.height
+                    let layers = sess.doc.layers.len()
+                    s.session = move sess
+                    s.empty_mode = false
+                    s.record_recent(path)
+                    s.refresh_preview()
+                    s.status = "Opened $path (${w}x${h}, $layers layers)"
+                    s.push_toast("Opened File", "$path (${w}x${h})", .Success)
+                }
+                .Err(e) => {
+                    s.status = "Open failed: ${e.message}"
+                    s.push_toast("Open Failed", e.message, .Danger)
+                }
+            }
+        }
+        .SaveFile(path) => {
+            let opts = photo_io.ExportOptions { format: photo_io.format_from_path(path), quality: 92, scale: 1.0 }
+            match (try photo_io.save_document(s.session.doc, path, opts)) {
+                .Ok(_) => {
+                    s.session.dirty = false
+                    s.session.path = .Some(path.clone())
+                    s.record_recent(path)
+                    s.status = "Saved $path"
+                    s.push_toast("Saved", path, .Success)
+                }
+                .Err(e) => {
+                    s.status = "Save failed: ${e.message}"
+                    s.push_toast("Save Failed", e.message, .Danger)
+                }
+            }
+        }
+        .ExportFile { path, format, quality, scale } => {
+            let opts = photo_io.ExportOptions { format: .Some(format), quality, scale }
+            match (try photo_io.save_document(s.session.doc, path, opts)) {
+                .Ok(_) => {
+                    if format == .Bphoto || format == .Psd || format == .Ora {
+                        s.session.dirty = false
+                        s.session.path = .Some(path.clone())
+                    }
+                    s.record_recent(path)
+                    s.status = "Exported $path (${format.ext()}, q=$quality)"
+                    s.push_toast("Export Complete", path, .Success)
+                }
+                .Err(e) => {
+                    s.status = "Export failed: ${e.message}"
+                    s.push_toast("Export Failed", e.message, .Danger)
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Render a deterministic headless PNG snapshot WITH real full-resolution GPU textures uploaded (`sh.upload_image`).
+priv fn run_headless_snap(scene_name: str, dark: bool, width: u32, height: u32, snap_path: str) -> u8
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio }
+{
+    let m = Model.for_scene(scene_name, dark)
+    let sh = ui.Window.open(width.to_f32(), height.to_f32(), "Blood Photo", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("Could not open headless GPU surface")
+        return 2
+    }
+    defer sh.close()
+    if !m.empty_mode && !m.preview.is_empty() {
+        m.canvas_image = sh.upload_image(m.preview.data.view_of(), m.preview.width.to_u64(), m.preview.height.to_u64())
+    }
+    if !m.bg_thumb.is_empty() {
+        m.bg_thumb_image = sh.upload_image(m.bg_thumb.data.view_of(), m.bg_thumb.width.to_u64(), m.bg_thumb.height.to_u64())
+    }
+    let scene = ui.Scene.open<Msg>(512, width.to_f32(), height.to_f32())
+    defer scene.close()
+    scene.prefer(.Instant)
+    scene.input(mut m, .Tick(1000000000))
+    for _ in 0..2u64 {
+        scene.invalidate()
+        let kind = scene.step_host_with(m, mut sh) { state, mut v => ui.App.draw(state, mut v) }
+        let _ = sh.present_offscreen(mut scene, kind, false)
+    }
+    let dim = sh.pixel_size()
+    let total = dim.w.to_u64() * dim.h.to_u64() * 4
+    let pixels = Vec.filled<u8>(total, 0u8)
+    {
+        let buf = pixels.items.slice_mut(0, total)
+        let n = sh.read_pixels(mut buf)
+        if n != total {
+            std.sys.Stdio.eprintln("Incomplete GPU pixel readback")
+            return 2
+        }
+        poraui.capture.to_straight_rgba(mut buf, poraui.capture.readback_encoding())
+    }
+    let png = image.png_encode(image.Image { w: dim.w, h: dim.h, pixels }) catch { _ => {
+        std.sys.Stdio.eprintln("PNG encode failed")
+        return 2
+    } }
+    std.sys.Fs.write_atomic(snap_path, png.view_of()) catch { e => {
+        std.sys.Stdio.eprintln("Write failed ($snap_path): ${e.kind}")
+        return 2
+    } }
+    0
 }
 
 priv fn first_positional_file(args: [str]) -> Option<str> {
@@ -24,22 +194,25 @@ priv fn first_positional_file(args: [str]) -> Option<str> {
     .None
 }
 
-/// Run Blood Photo CLI, headless capture, or native GPU desktop editor.
+/// Run Blood Photo desktop window or GPU-textured headless visual snapshot.
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let args = std.os.args()
-        if command_line.standard(command_line.About { name: "hphoto_ui", version: "0.1.0", line: "Blood Photo desktop window", serves: false, window: true }, args) is .Some(code) {
+        if command_line.standard(command_line.About { name: "hphoto_ui", version: "0.1.0", line: "Blood Photo desktop studio", serves: false, window: true }, args) is .Some(code) {
             return code
         }
-        if wants_capture(args.view_of()) {
-            let scenes = ["editor", "adjustments", "filters", "empty"]
-            return poraui.capture.command<Model, Msg>(
-                "Blood Photo",
-                poraui.capture.Size { width: 1280, height: 820 },
-                scenes,
-            ) { o =>
-                Model.for_scene(o.scene, o.dark)
+        if has_flag(args.view_of(), "--list-scenes") {
+            for sc in SCENES {
+                let b = std.bytes.of_str("$sc\n")
+                let _ = std.sys.Stdio.write_out(b.view_of()) ?? ()
             }
+            return 0
+        }
+        if flag_val(args.view_of(), "--snap") is .Some(snap_path) {
+            let scene_name = flag_val(args.view_of(), "--scene") ?? "editor"
+            let dark = (flag_val(args.view_of(), "--theme") ?? "dark") != "light"
+            let (w, h) = parse_size(flag_val(args.view_of(), "--size") ?? "1280x820")
+            return run_headless_snap(scene_name, dark, w, h, snap_path)
         }
         let watch = rpcbin.stop_signals() catch { e => {
             std.sys.Stdio.eprintln("signals: ${e.kind}")
@@ -51,6 +224,7 @@ pub fn main() -> u8 {
             match (try photo_engine.Session.from_file(path)) {
                 .Ok(sess) => {
                     let m = Model.from_session(move sess, true)
+                    m.record_recent(path)
                     m.status = "Opened $path"
                     m
                 }
@@ -63,6 +237,7 @@ pub fn main() -> u8 {
         } else {
             Model.demo(true)
         }
+        model.dir_entries = read_dir_entries(".")
 
         ui_debug.run_with_window(
             "Blood Photo",
@@ -74,12 +249,14 @@ pub fn main() -> u8 {
             { s, mut v => ui.App.draw(s, mut v) },
             { mut s, move msg, move cmds => { ui.App.on(mut s, msg, mut cmds); cmds } },
             { mut s, move news =>
-                let changed = false
+                let changed = process_io_task(mut s)
                 if !news.images.is_empty() {
-                    if !s.canvas_image.is_none() {
-                        s.release_images.push(s.canvas_image)
-                    }
+                    if !s.canvas_image.is_none() { s.release_images.push(s.canvas_image) }
                     s.canvas_image = news.images[0]
+                    if news.images.len() >= 2 {
+                        if !s.bg_thumb_image.is_none() { s.release_images.push(s.bg_thumb_image) }
+                        s.bg_thumb_image = news.images[1]
+                    }
                     changed = true
                 }
                 let wish = ui_debug.Wish {
@@ -92,6 +269,11 @@ pub fn main() -> u8 {
                         rgba: s.preview.data.clone()
                         wide: s.preview.width.to_u64()
                         high: s.preview.height.to_u64()
+                    })
+                    wish.images.push(ui_debug.Pixels {
+                        rgba: s.bg_thumb.data.clone()
+                        wide: s.bg_thumb.width.to_u64()
+                        high: s.bg_thumb.height.to_u64()
                     })
                     changed = true
                 }

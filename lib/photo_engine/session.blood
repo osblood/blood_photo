@@ -118,103 +118,150 @@ pub fn Session.redo(mut s: Session) -> bool {
     true
 }
 
-/// Build a rich sample composition (sunset gradient sky, mountains, sun, reflection, caption, and live Vibrance adjustment)
-/// for instant demo, benchmarking, and visual QA.
+pub fn Session.jump_history(mut s: Session, idx: u64) -> bool {
+    let .Some(snap) = s.history.jump_to(idx) else { return false }
+    s.doc = snap
+    s.revision += 1
+    if !s.doc.layers.is_empty() && s.active_layer >= s.doc.layers.len() {
+        s.active_layer = s.doc.layers.len() - 1
+    }
+    true
+}
+
+/// Build a rich layered twilight coastal composition (7 layers matching PhotoCraft's demo stack:
+/// Background scene, Glowing Sun with Outer Glow, Translucent Caption Card with Drop Shadow,
+/// Title Type, Credit Type, Vibrance Adjustment, and S-Curve Adjustment).
 pub fn sample_landscape_document(width: u32, height: u32) -> photo_doc.Document {
-    let doc = photo_doc.Document.new("Sunset Coast", width, height, .None)
+    let doc = photo_doc.Document.new("sunset-coast.bphoto", width, height, .None)
     let wf = width.to_f32()
     let hf = height.to_f32()
+    let horizon = hf * 0.62
 
-    // 1. Sky Gradient Fill Layer
-    let sky = photo_doc.FillContent.Gradient {
-        gradient: photo_doc.GradientFill {
-            style: .Linear
-            angle_deg: 90.0
-            stops: [
-                photo_doc.GradientStop { position: 0.0, color: photo_color.Rgba8.rgb(18, 28, 68) },
-                photo_doc.GradientStop { position: 0.45, color: photo_color.Rgba8.rgb(112, 62, 128) },
-                photo_doc.GradientStop { position: 0.72, color: photo_color.Rgba8.rgb(236, 118, 72) },
-                photo_doc.GradientStop { position: 1.0, color: photo_color.Rgba8.rgb(252, 204, 112) },
-            ]
-        }
-    }
-    let _ = doc.add_fill_layer("Sunset Sky", move sky)
-
-    // 2. Soft Clouds (Screen blend)
+    // 0. Rich painted Background (twilight sky gradient + Perlin clouds + layered mountains + reflective ocean)
+    let bg = photo_raster.Surface.new(width, height)
+    let sky_stops: Vec<photo_doc.GradientStop> = [
+        photo_doc.GradientStop { position: 0.0, color: photo_color.Rgba8.rgb(16, 24, 58) },
+        photo_doc.GradientStop { position: 0.36, color: photo_color.Rgba8.rgb(66, 52, 114) },
+        photo_doc.GradientStop { position: 0.72, color: photo_color.Rgba8.rgb(198, 92, 88) },
+        photo_doc.GradientStop { position: 1.0, color: photo_color.Rgba8.rgb(252, 186, 108) },
+    ]
     let clouds = photo_compose.render_clouds(
         width,
         height,
-        photo_color.Rgba8.rgba(255, 224, 198, 120),
+        photo_color.Rgba8.rgba(255, 214, 186, 110),
         photo_color.Rgba8.clear(),
-        std.f32.max(wf * 0.14, 12.0),
-        7,
+        std.f32.max(wf * 0.16, 10.0),
+        19,
     )
-    let cid = doc.add_pixel_layer("Clouds", move clouds)
-    if doc.find_index(cid) is .Some(ix) {
-        doc.layers[ix].blend_mode = .Screen
-        doc.layers[ix].opacity = 0.55
+    let sun_cx = wf * 0.56
+    let sun_cy = horizon - hf * 0.07
+    for y in 0..height {
+        let yf = y.to_f32()
+        for x in 0..width {
+            let xf = x.to_f32()
+            if yf < horizon {
+                let t = photo_color.clamp01(yf / std.f32.max(horizon, 1.0))
+                let sky_c = photo_doc.sample_gradient_stops(sky_stops.view_of(), t, false)
+                let cl = clouds.get(x, y)
+                let base = photo_color.composite_pixel(sky_c, cl, .Screen, 0.55, x, y)
+                // Distant mountain ridge silhouette
+                let nx = xf / std.f32.max(wf, 1.0)
+                let far_h = horizon - hf * (0.14 + 0.07 * (nx * 9.5 + 0.6).sin() + 0.04 * (nx * 21.0).cos())
+                let near_h = horizon - hf * (0.06 + 0.055 * (nx * 6.2 - 1.2).sin() + 0.025 * (nx * 15.0 + 1.0).cos())
+                let px = if yf >= near_h {
+                    photo_color.Rgba8.rgb(24, 28, 52)
+                } else if yf >= far_h {
+                    photo_color.lerp_rgba8(photo_color.Rgba8.rgb(48, 44, 78), base, 0.25)
+                } else { base }
+                bg.set(x, y, px)
+            } else {
+                // Ocean water with warm sun-path shimmer reflection
+                let wt = photo_color.clamp01((yf - horizon) / std.f32.max(hf - horizon, 1.0))
+                let deep = photo_color.lerp_rgba8(
+                    photo_color.Rgba8.rgb(44, 52, 86),
+                    photo_color.Rgba8.rgb(12, 18, 36),
+                    wt,
+                )
+                let dx = ((xf - sun_cx) / std.f32.max(wf * (0.06 + wt * 0.14), 1.0)).abs()
+                let ripple = 0.5 + 0.5 * ((yf * 0.65 + (xf * 0.06).sin() * 2.5)).sin()
+                let glow = photo_color.clamp01((1.0 - dx) * (1.0 - wt * 0.55) * (0.45 + 0.55 * ripple))
+                let shimmer = photo_color.lerp_rgba8(deep, photo_color.Rgba8.rgb(252, 194, 118), glow * 0.72)
+                bg.set(x, y, shimmer)
+            }
+        }
     }
+    let _ = doc.add_pixel_layer("Background", move bg)
 
-    // 3. Glowing Sun Shape with Outer Glow
+    // 1. Glowing Sun Shape with Outer Glow
+    let sun_r = std.f32.max(hf * 0.125, 4.0)
     let sun = photo_doc.VectorShape {
-        kind: .Ellipse { cx: wf * 0.5, cy: hf * 0.48, rx: hf * 0.15, ry: hf * 0.15 }
-        fill: .Some(.Solid { color: photo_color.Rgba8.rgb(255, 240, 185) })
+        kind: .Ellipse { cx: sun_cx, cy: sun_cy, rx: sun_r, ry: sun_r }
+        fill: .Some(.Solid { color: photo_color.Rgba8.rgb(255, 240, 196) })
     }
     let sid = doc.add_shape_layer("Sun", move sun)
     if doc.find_index(sid) is .Some(ix) {
         doc.layers[ix].styles.outer_glow = photo_doc.GlowEffect {
             enabled: true
-            color: photo_color.Rgba8.rgb(255, 175, 80)
-            opacity: 0.85
-            blur_radius: std.f32.max(hf * 0.06, 6.0)
+            color: photo_color.Rgba8.rgb(255, 168, 76)
+            opacity: 0.90
+            blur_radius: std.f32.max(hf * 0.075, 4.0)
         }
     }
 
-    // 4. Horizon Sea Strip
-    let sea = photo_doc.VectorShape {
-        kind: .Rect { x: 0.0, y: hf * 0.62, w: wf, h: hf * 0.38 }
-        fill: .Some(.Gradient {
-            gradient: photo_doc.GradientFill {
-                style: .Linear
-                angle_deg: 90.0
-                stops: [
-                    photo_doc.GradientStop { position: 0.0, color: photo_color.Rgba8.rgb(34, 48, 86) },
-                    photo_doc.GradientStop { position: 1.0, color: photo_color.Rgba8.rgb(12, 18, 36) },
-                ]
-            }
-        })
+    // 2. Translucent Dark Caption Card (PhotoCraft Great Wave style) with Drop Shadow
+    let card_x = wf * 0.055
+    let card_y = hf * 0.70
+    let card_w = wf * 0.44
+    let card_h = hf * 0.22
+    let card = photo_doc.VectorShape {
+        kind: .Rect { x: card_x, y: card_y, w: card_w, h: card_h, radius: std.f32.max(hf * 0.025, 2.0) }
+        fill: .Some(.Solid { color: photo_color.Rgba8.rgba(16, 20, 32, 210) })
+        stroke_color: .Some(photo_color.Rgba8.rgba(255, 255, 255, 45))
+        stroke_width: 1.0
     }
-    let _ = doc.add_shape_layer("Ocean Horizon", move sea)
-
-    // 5. Geometric Accent Badge
-    let badge = photo_doc.VectorShape {
-        kind: .Star { cx: wf * 0.84, cy: hf * 0.20, outer_radius: hf * 0.075, inner_radius: hf * 0.032, points: 5 }
-        fill: .Some(.Solid { color: photo_color.Rgba8.rgb(255, 232, 156) })
-        stroke_color: .Some(photo_color.Rgba8.white())
-        stroke_width: 1.5
+    let cid = doc.add_shape_layer("Caption Card", move card)
+    if doc.find_index(cid) is .Some(ix) {
+        doc.layers[ix].styles.drop_shadow = photo_doc.DropShadowEffect {
+            enabled: true
+            opacity: 0.70
+            distance: 6.0
+            blur_radius: 8.0
+        }
     }
-    let _ = doc.add_shape_layer("Star Badge", move badge)
 
-    // 6. Title Type Layer with Drop Shadow
+    // 3. Title Type Layer
     let title = photo_doc.TextLayerData {
         text: "BLOOD PHOTO"
-        x: wf * 0.06
-        y: hf * 0.78
-        font_size: std.f32.max(hf * 0.075, 14.0)
+        x: card_x + wf * 0.03
+        y: card_y + hf * 0.045
+        font_size: std.f32.max(hf * 0.068, 7.0)
         color: photo_color.Rgba8.white()
         bold: true
     }
-    let tid = doc.add_text_layer("Title", move title)
-    if doc.find_index(tid) is .Some(ix) {
-        doc.layers[ix].styles.drop_shadow = photo_doc.DropShadowEffect {
-            enabled: true
-            opacity: 0.75
-            distance: 4.0
-            blur_radius: 4.0
-        }
-    }
+    let _ = doc.add_text_layer("Title", move title)
 
-    // 7. Non-destructive Vibrance Adjustment Layer
-    let _ = doc.add_adjustment_layer("Vibrance", .Vibrance { vibrance: 24.0, saturation: 8.0, temperature: 6.0 })
+    // 4. Credit Type Layer
+    let credit = photo_doc.TextLayerData {
+        text: "SUNSET COAST 2026"
+        x: card_x + wf * 0.03
+        y: card_y + hf * 0.145
+        font_size: std.f32.max(hf * 0.032, 6.0)
+        color: photo_color.Rgba8.rgb(188, 196, 216)
+        bold: false
+    }
+    let _ = doc.add_text_layer("Credit", move credit)
+
+    // 5. Vibrance Adjustment Layer
+    let _ = doc.add_adjustment_layer("Vibrance 1", .Vibrance { vibrance: 22.0, saturation: 6.0, temperature: 5.0 })
+
+    // 6. Curves Adjustment Layer (gentle S-curve)
+    let _ = doc.add_adjustment_layer("Curves 1", .Curves {
+        master: [
+            photo_doc.CurvePoint { input: 0.0, output: 0.02 },
+            photo_doc.CurvePoint { input: 0.25, output: 0.22 },
+            photo_doc.CurvePoint { input: 0.75, output: 0.79 },
+            photo_doc.CurvePoint { input: 1.0, output: 0.99 },
+        ]
+    })
     doc
 }

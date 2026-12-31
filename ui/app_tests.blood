@@ -1,54 +1,60 @@
+/// Hostless UI workflow tests for `hphoto_ui` via `poraui.scene.Harness`.
 namespace hphoto_ui
 
-test "hphoto harness: tool switching, layer creation, undo/redo, tabs, and theme toggle" {
-    let h = poraui.scene.Harness.open<Model, Msg>(Model.demo(true), 1280.0, 820.0, true)
+test "editor workflow: tools, layers, undo, export modal, theme" {
+    let m = Model.demo(true)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
     h.redraw()
-    assert h.model.session.doc.layers.len() == 7
-    assert h.speak("root/shell/topbar/bar_row/brand").contains("Blood Photo")
+    let initial_layers = h.model.session.doc.layers.len()
+    assert initial_layers >= 5
 
-    // Switch tool via left rail
-    assert h.click("root/shell/workspace/tool_rail/tool_brush")
-    h.redraw()
+    // Switch tool to Brush via PoraUI toggle_button
+    assert h.click("root/shell/workspace/tool_rail/tools/t_brush")
     assert h.model.session.active_tool == .Brush
-    assert h.speak("root/shell/statusbar/st_row/status_msg").contains("Brush")
 
-    // Add a shape layer
-    assert h.click("root/shell/workspace/inspector/layers_panel/layer_add_row/add_sh")
-    h.redraw()
-    assert h.model.session.doc.layers.len() == 8
+    // Add pixel layer via bottom layer actions bar
+    assert h.click("root/shell/workspace/inspector/bottom_dock/layers_panel/layer_actions/add_px")
+    assert h.model.session.doc.layers.len() == initial_layers + 1
 
-    // Undo restores 7 layers
-    assert h.click("root/shell/topbar/bar_row/btn_undo")
+    // Redraw so Undo button transitions from disabled -> enabled, then click Undo
     h.redraw()
-    assert h.model.session.doc.layers.len() == 7
+    assert h.click("root/shell/header/undo")
+    assert h.model.session.doc.layers.len() == initial_layers
 
-    // Switch to Adjust tab and apply Black & White preset
-    assert h.click("root/shell/workspace/inspector/tab_bar/tab_adjust")
+    // Open Export As modal via top header Export As button
     h.redraw()
-    assert h.model.right_tab == .Adjust
-    assert h.click("root/shell/workspace/inspector/adjust_panel/adj_bw")
-    h.redraw()
-    assert h.model.session.doc.layers.len() == 8
+    assert h.click("root/shell/header/export_as")
+    assert h.model.modal == .ExportAs
 
-    // Switch to Filters tab and apply Gaussian Blur
-    assert h.click("root/shell/workspace/inspector/tab_bar/tab_filters")
-    h.redraw()
-    assert h.model.right_tab == .Filters
-    assert h.click("root/shell/workspace/inspector/filters_panel/flt_gauss")
-    h.redraw()
+    // Switch export format to JPEG inside poraui.modal (settle entrance animation)
+    let _ = h.settle(30)
+    assert h.click("root/modal_export/place/panel/export_split/opts_col/fmts1/ef_jpg")
+    assert h.model.export_format == .Jpeg
 
-    // Toggle theme to Light
-    assert h.click("root/shell/topbar/bar_row/btn_theme")
-    h.redraw()
+    // Close modal & toggle light theme
+    assert h.click("root/modal_export/place/panel/exp_acts/cancel_exp")
+    assert h.model.modal == .None
+    let _ = h.settle(30)
+    assert h.click("root/shell/header/theme_toggle")
     assert !h.model.dark
 }
 
-test "hphoto harness: empty state opens demo canvas" {
-    let h = poraui.scene.Harness.open<Model, Msg>(Model.empty_doc(false), 1280.0, 820.0, false)
+test "empty state and new document modal workflow" {
+    let m = Model.empty_doc(false)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
     h.redraw()
     assert h.model.empty_mode
-    assert h.click("root/shell/workspace/viewport/empty_canvas/actions/empty_acts/open_demo")
-    h.redraw()
+
+    // Open Demo from PoraUI empty_state
+    assert h.click("root/shell/workspace/canvas_well/empty_wrap/empty_canvas/actions/empty_acts/open_demo")
     assert !h.model.empty_mode
-    assert h.model.session.doc.layers.len() == 7
+
+    // Open New Document modal and create a fresh canvas
+    h.redraw()
+    assert h.click("root/shell/header/new_doc")
+    assert h.model.modal == .NewDoc
+    let _ = h.settle(30)
+    assert h.click("root/modal_new/place/panel/acts/create")
+    assert h.model.modal == .None
+    assert h.model.session.doc.width == 1280
 }

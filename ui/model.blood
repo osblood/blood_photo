@@ -1,16 +1,56 @@
-/// Elm-style Model, Msg, and scene factories for the Blood Photo (`hphoto`) desktop editor.
+/// Elm-style Model, Msg, and scene factories for the Blood Photo (`hphoto_ui`) PoraUI studio editor.
 namespace hphoto_ui
 
 @derive(Copy, Eq)
-pub enum RightTab {
-    Layers
-    Adjust
+pub enum TopDockTab {
+    Properties
+    Adjustments
+    Histogram
     Filters
-    Stats
+    Color
+}
+
+@derive(Copy, Eq)
+pub enum BottomDockTab {
+    Layers
+    History
+}
+
+@derive(Copy, Eq)
+pub enum ActiveModal {
+    None
+    NewDoc
+    OpenFile
+    ExportAs
+    LayerStyles
+}
+
+/// One entry shown in the Open File modal directory browser.
+pub struct DirItem {
+    pub name: str
+    pub full_path: str
+    pub is_dir: bool
+    pub format_tag: str = ""
+}
+
+/// Deferred host filesystem action executed by `ui/main.blood` (keeps `Model` pure for harness tests).
+pub enum IoTask {
+    OpenFile(str)
+    SaveFile(str)
+    ExportFile { path: str, format: photo_io.Format, quality: u32, scale: f32 }
+    ListDir(str)
 }
 
 pub enum Msg {
+    // Tools & canvas interaction
     SelectTool(photo_engine.ToolKind)
+    SetBrushSize(f32)
+    SetBrushHardness(f32)
+    CanvasClick(f32, f32)
+    CanvasDrag(f32, f32, f32, f32)
+    PaintDemoStroke
+
+    // Layers & stack
     SelectLayer(u64)
     ToggleLayerVisible(u64)
     CycleBlendMode
@@ -18,110 +58,407 @@ pub enum Msg {
     AddPixelLayer
     AddShapeLayer
     AddTextLayer
+    AddMaskToActive
+    ToggleDropShadow
+    ToggleOuterGlow
+    ToggleStrokeStyle
+    SetDropShadowDistance(f32)
+    SetDropShadowBlur(f32)
+    SetDropShadowOpacity(f32)
+    SetOuterGlowBlur(f32)
+    SetOuterGlowOpacity(f32)
+    SetStrokeSize(f32)
     DuplicateLayer
     DeleteLayer
     MoveLayerUp
     MoveLayerDown
     FlattenDoc
+
+    // Document & file management
+    OpenModal(ActiveModal)
+    CloseModal
+    SetNewDocName(str)
+    SetNewDocWidth(f32)
+    SetNewDocHeight(f32)
+    SetNewDocBg(u64)
+    ApplyNewDocPreset(str, u32, u32)
+    ConfirmNewDoc
     NewDemoDoc
-    NewBlankDoc
+    SetOpenPath(str)
+    BrowseDir(str)
+    BrowseParentDir
+    RequestOpenFile(str)
+    RequestSave
+    SetExportPath(str)
+    SetExportFormat(photo_io.Format)
+    SetExportQuality(f32)
+    SetExportScale(f32)
+    ConfirmExport
+
+    // Curves, filters, adjustments, commands
     ApplyCommand(str, str)
-    SetBrightness(f32)
-    SetContrast(f32)
-    SetVibrance(f32)
-    ApplyLiveAdjust
-    PickSwatch(u8, u8, u8)
+    SetCurveLift(f32)
+    SetCurveMid(f32)
+    SetCurveGain(f32)
+    ResetCurve
+    ApplyCurveLayer
+    SetFilterRadius(f32)
+    SetFilterAmount(f32)
+
+    // Color picker & swatches
+    ColorChanged(poraui.ColorEvent)
+    ColorAreaChanged(poraui.core.PickerColor)
+    ColorHueChanged(poraui.core.PickerColor)
     SwapColors
+    ResetColors
+
+    // Navigation, tabs, charts, palette, history, theme, toasts
     ZoomIn
     ZoomOut
     ZoomReset
     Undo
     Redo
-    SetTab(RightTab)
+    JumpHistory(u64)
+    SetTopTab(poraui.Navigation)
+    SetBottomTab(poraui.Navigation)
+    HistChartEvent(poraui.ChartEvent)
+    CurveChartEvent(poraui.ChartEvent)
+    ToggleCommandPalette
+    PaletteEvent(poraui.PickerEvent)
+    DismissToast(str)
     ToggleTheme
-    PaintDemoStroke
     NoOp
 }
 
-/// Complete desktop editor UI state.
+/// Complete desktop photo studio UI state powered by PoraUI components.
 pub struct Model {
     pub theme: poraui.theme.Theme
     pub dark: bool = true
     pub session: photo_engine.Session
-    pub right_tab: RightTab = .Layers
-    pub status: str = "Ready"
+    pub top_tab: TopDockTab = .Properties
+    pub bottom_tab: BottomDockTab = .Layers
+    pub modal: ActiveModal = .None
+    pub status: str = "Opened sunset-coast.bphoto"
     pub preview: photo_raster.Surface
+    pub bg_thumb: photo_raster.Surface
     pub hist: photo_raster.Histogram
+    pub hist_chart: poraui.ChartData
+    pub hist_chart_state: poraui.ChartState = poraui.ChartState.new()
+    pub curve_chart: poraui.ChartData
+    pub curve_chart_state: poraui.ChartState = poraui.ChartState.new()
+    pub color_picker: poraui.ColorPickerState
+    pub cmd_palette: poraui.PickerState
+    pub command_ids: Vec<str> = []
     pub canvas_image: ui.ImageId = ui.ImageId.none()
+    pub bg_thumb_image: ui.ImageId = ui.ImageId.none()
     pub release_images: Vec<ui.ImageId> = []
     pub canvas_dirty: bool = true
     pub empty_mode: bool = false
-    pub adj_brightness: f32 = 0.0
-    pub adj_contrast: f32 = 0.0
-    pub adj_vibrance: f32 = 20.0
+
+    // Curves & filter controls
+    pub curve_lift: f32 = 0.04
+    pub curve_mid: f32 = 0.54
+    pub curve_gain: f32 = 0.96
+    pub filter_radius: f32 = 4.0
+    pub filter_amount: f32 = 85.0
+
+    // File management state
+    pub current_dir: str = "."
+    pub dir_entries: Vec<DirItem> = []
+    pub open_path_input: str = "sunset-coast.bphoto"
+    pub recent_files: Vec<str> = []
+    pub new_doc_name: str = "untitled.bphoto"
+    pub new_doc_w: f32 = 1280.0
+    pub new_doc_h: f32 = 820.0
+    pub new_doc_bg: u64 = 0
+    pub export_path: str = "sunset-coast.png"
+    pub export_format: photo_io.Format = .Png
+    pub export_quality: f32 = 90.0
+    pub export_scale: f32 = 100.0
+    pub pending_io: Option<IoTask> = .None
+    pub toasts: Vec<poraui.Toast> = []
+    pub toast_seq: u64 = 0
+}
+
+pub fn make_theme(dark: bool) -> poraui.theme.Theme {
+    poraui.theme.ThemeDocument {
+        appearance: if dark { .Dark } else { .Light }
+        preset: .Poracode
+    }.resolve()
+}
+
+pub fn rgba_to_picker(c: photo_color.Rgba8) -> poraui.core.PickerColor {
+    poraui.core.PickerColor.from_rgb(
+        c.r.to_f32() / 255.0,
+        c.g.to_f32() / 255.0,
+        c.b.to_f32() / 255.0,
+    )
+}
+
+pub fn picker_to_rgba(p: poraui.core.PickerColor) -> photo_color.Rgba8 {
+    let rgb = p.to_rgb()
+    photo_color.Rgba8.rgb(
+        photo_color.f32_to_u8(rgb.r),
+        photo_color.f32_to_u8(rgb.g),
+        photo_color.f32_to_u8(rgb.b),
+    )
+}
+
+priv fn make_thumb(doc: photo_doc.Document) -> photo_raster.Surface {
+    if !doc.layers.is_empty() {
+        if doc.layers[0].kind is .Pixel { surface } {
+            return surface.resize(48, 34, .Bilinear)
+        }
+    }
+    photo_compose.composite_document(doc).resize(48, 34, .Bilinear)
+}
+
+/// Build a 32-bucket PoraUI AreaChart dataset from the document's RGB & Luminance histogram.
+pub fn build_hist_chart(h: photo_raster.Histogram) -> poraui.ChartData {
+    let cats: Vec<str> = []
+    let r_vals: Vec<f64> = []
+    let g_vals: Vec<f64> = []
+    let b_vals: Vec<f64> = []
+    let l_vals: Vec<f64> = []
+    let bins: u64 = 32
+    let step: u64 = 256 / bins
+    let peak: u64 = 1
+    for i in 0..bins {
+        let sr: u64 = 0
+        let sg: u64 = 0
+        let sb: u64 = 0
+        let sl: u64 = 0
+        for k in 0..step {
+            let idx = i * step + k
+            sr += h.red[idx]
+            sg += h.green[idx]
+            sb += h.blue[idx]
+            sl += h.luma[idx]
+        }
+        if sr > peak { peak = sr }
+        if sg > peak { peak = sg }
+        if sb > peak { peak = sb }
+        if sl > peak { peak = sl }
+    }
+    let scale = 100.0 / peak.to_f64()
+    for i in 0..bins {
+        let sr: u64 = 0
+        let sg: u64 = 0
+        let sb: u64 = 0
+        let sl: u64 = 0
+        for k in 0..step {
+            let idx = i * step + k
+            sr += h.red[idx]
+            sg += h.green[idx]
+            sb += h.blue[idx]
+            sl += h.luma[idx]
+        }
+        cats.push("${i * step}")
+        r_vals.push(sr.to_f64() * scale)
+        g_vals.push(sg.to_f64() * scale)
+        b_vals.push(sb.to_f64() * scale)
+        l_vals.push(sl.to_f64() * scale)
+    }
+    let series: Vec<poraui.ChartSeries> = [
+        poraui.ChartSeries { label: "Red", values: move r_vals, color: .Some(poraui.core.rgba32(0xe25858ff)) },
+        poraui.ChartSeries { label: "Green", values: move g_vals, color: .Some(poraui.core.rgba32(0x4cb870ff)) },
+        poraui.ChartSeries { label: "Blue", values: move b_vals, color: .Some(poraui.core.rgba32(0x528cf0ff)) },
+        poraui.ChartSeries { label: "Luma", values: move l_vals, color: .Some(poraui.core.rgba32(0xd8dde8ff)), line: true },
+    ]
+    poraui.ChartData.new(move cats, move series, .Compact)
+}
+
+/// Build a smooth PoraUI LineChart dataset representing the active Tone Curve + linear reference.
+pub fn build_curve_chart(lift: f32, mid: f32, gain: f32) -> poraui.ChartData {
+    let cats: Vec<str> = []
+    let ref_vals: Vec<f64> = []
+    let out_vals: Vec<f64> = []
+    let steps: u64 = 16
+    for i in 0..(steps + 1) {
+        let t = i.to_f32() / steps.to_f32()
+        // Quadratic Bezier interpolation through (0, lift), (0.5, mid), (1, gain)
+        let omt = 1.0 - t
+        let y = photo_color.clamp01(omt * omt * lift + 2.0 * omt * t * mid + t * t * gain)
+        cats.push("${(t * 255.0).to_u32()}")
+        ref_vals.push((t * 100.0).to_f64())
+        out_vals.push((y * 100.0).to_f64())
+    }
+    let series: Vec<poraui.ChartSeries> = [
+        poraui.ChartSeries { label: "Linear", values: move ref_vals, color: .Some(poraui.core.rgba32(0x7c8698ff)), dashed: true },
+        poraui.ChartSeries { label: "Curve", values: move out_vals, color: .Some(poraui.core.rgba32(0x6c8cffFF)) },
+    ]
+    poraui.ChartData.new(move cats, move series, .Percent)
+}
+
+priv fn build_command_palette() -> (poraui.PickerState, Vec<str>) {
+    let cmds = photo_engine.list_commands()
+    let items: Vec<poraui.Item> = []
+    let ids: Vec<str> = []
+    for c in cmds {
+        items.push(poraui.Item {
+            key: c.id.clone()
+            label: c.id.clone()
+            detail: c.summary.clone()
+            hint: c.category.clone()
+        })
+        ids.push(c.id.clone())
+    }
+    (poraui.PickerState.new(move items), move ids)
+}
+
+priv fn sample_dir_entries() -> Vec<DirItem> {
+    [
+        DirItem { name: "sunset-coast.bphoto", full_path: "sunset-coast.bphoto", is_dir: false, format_tag: "BPHOTO" },
+        DirItem { name: "portrait-grade.psd", full_path: "portrait-grade.psd", is_dir: false, format_tag: "PSD" },
+        DirItem { name: "poster-layout.ora", full_path: "poster-layout.ora", is_dir: false, format_tag: "ORA" },
+        DirItem { name: "render-final.png", full_path: "render-final.png", is_dir: false, format_tag: "PNG" },
+        DirItem { name: "exports", full_path: "./exports", is_dir: true, format_tag: "DIR" },
+    ]
 }
 
 pub fn Model.from_session(move sess: photo_engine.Session, dark: bool) -> Model {
     let preview = photo_compose.composite_for_preview(sess.doc, 8)
+    let bg_thumb = make_thumb(sess.doc)
     let hist = photo_compose.composite_document(sess.doc).histogram()
-    let t = if dark { poraui.theme.Theme.dark() } else { poraui.theme.Theme.light() }
+    let hist_chart = build_hist_chart(hist)
+    let curve_chart = build_curve_chart(0.04, 0.54, 0.96)
+    let color_picker = poraui.ColorPickerState { value: rgba_to_picker(sess.fg_color) }
+    let (cmd_palette, command_ids) = build_command_palette()
+    let doc_name = sess.doc.name.clone()
+    let stem = strip_ext(doc_name)
     Model {
-        theme: t
+        theme: make_theme(dark)
         dark
         session: move sess
         preview
+        bg_thumb
         hist
+        hist_chart
+        curve_chart
+        color_picker
+        cmd_palette
+        command_ids
         canvas_dirty: true
+        dir_entries: sample_dir_entries()
+        open_path_input: doc_name
+        export_path: "$stem.png"
+        recent_files: ["sunset-coast.bphoto"]
     }
 }
 
 pub fn Model.demo(dark: bool) -> Model {
-    let doc = photo_engine.sample_landscape_document(320, 220)
+    let doc = photo_engine.sample_landscape_document(680, 440)
     let sess = photo_engine.Session.new(doc)
     let m = Model.from_session(move sess, dark)
-    m.status = "Sunset Coast — 7 non-destructive layers"
+    m.status = "Opened sunset-coast.bphoto"
     m
 }
 
 pub fn Model.empty_doc(dark: bool) -> Model {
-    let doc = photo_doc.Document.new("Untitled", 320, 220, .None)
+    let doc = photo_doc.Document.new("Untitled", 680, 440, .None)
     let sess = photo_engine.Session.new(doc)
     let m = Model.from_session(move sess, dark)
     m.empty_mode = true
-    m.status = "No open document — create a canvas or open a file"
+    m.status = "Ready — open a PSD, ORA, PNG, or create a new canvas"
     m
 }
 
-/// Build deterministic named scenes for `poraui.capture` visual QA and harness tests.
+/// Deterministic named scenes for `make snap` visual QA and harness tests.
 pub fn Model.for_scene(scene: str, dark: bool) -> Model {
     match scene {
         "empty" => Model.empty_doc(dark)
         "adjustments" => {
             let m = Model.demo(dark)
-            m.right_tab = .Adjust
-            m.adj_brightness = 14.0
-            m.adj_contrast = 22.0
-            m.adj_vibrance = 35.0
-            m.status = "Adjustments — live non-destructive stack"
+            m.top_tab = .Histogram
+            m.status = "Histogram & Levels — RGB/8"
             m
         }
         "filters" => {
             let m = Model.demo(dark)
-            m.right_tab = .Filters
-            let _ = photo_engine.execute(mut m.session, "filter.lens.vignette", "{\"strength\":0.45,\"midpoint\":0.35}")
-            m.refresh_preview()
-            m.status = "Filters — Vignette applied"
+            m.top_tab = .Filters
+            m.status = "Filters — live preview on active layer"
+            m
+        }
+        "color" => {
+            let m = Model.demo(dark)
+            m.top_tab = .Color
+            m.status = "Color Studio — HSB area + studio swatches"
+            m
+        }
+        "export_modal" => {
+            let m = Model.demo(dark)
+            m.modal = .ExportAs
+            m.export_format = .Jpeg
+            m.export_path = "sunset-coast.jpg"
+            m.export_quality = 90.0
+            m.export_scale = 50.0
+            m.status = "Export As — JPEG 90% @ 50% scale"
+            m
+        }
+        "open_modal" => {
+            let m = Model.demo(dark)
+            m.modal = .OpenFile
+            m.status = "Open File — browse workspace or enter path"
+            m
+        }
+        "styles_modal" => {
+            let m = Model.demo(dark)
+            m.modal = .LayerStyles
+            m.status = "Layer Styles — Drop Shadow, Outer Glow & Stroke"
             m
         }
         _ => Model.demo(dark)
     }
 }
 
-/// Recompute the composited preview surface and live RGB/luma histogram after any document edit.
+pub fn Model.push_toast(mut m: Model, title: str, detail: str, color: poraui.core.Color) {
+    m.toast_seq += 1
+    let key = "toast_${m.toast_seq}"
+    if m.toasts.len() >= 3 {
+        let kept: Vec<poraui.Toast> = []
+        for i in 1..m.toasts.len() { kept.push(m.toasts[i].clone()) }
+        m.toasts = kept
+    }
+    m.toasts.push(poraui.Toast { key, title: title.clone(), detail: detail.clone(), color })
+}
+
+pub fn Model.record_recent(mut m: Model, path: str) {
+    let next: Vec<str> = [path.clone()]
+    for p in m.recent_files {
+        if p != path && next.len() < 6 { next.push(p.clone()) }
+    }
+    m.recent_files = next
+}
+
 pub fn Model.refresh_preview(mut m: Model) {
     m.preview = photo_compose.composite_for_preview(m.session.doc, 8)
+    m.bg_thumb = make_thumb(m.session.doc)
     m.hist = photo_compose.composite_document(m.session.doc).histogram()
+    m.hist_chart = build_hist_chart(m.hist)
     m.canvas_dirty = true
+}
+
+pub fn strip_ext(name: str) -> str {
+    let dot: u64 = 0
+    let found = false
+    for i in 0..name.len() {
+        if name.byte(i) == '.' { dot = i; found = true }
+    }
+    if found && dot > 0 { name[0..dot].clone() } else { name.clone() }
+}
+
+pub fn parent_dir(dir: str) -> str {
+    if dir == "/" || dir == "." || dir.is_empty() { return ".." }
+    let end = dir.len()
+    while end > 1 && dir.byte(end - 1) == '/' { end -= 1 }
+    let slash: u64 = 0
+    let found = false
+    for i in 0..end {
+        if dir.byte(i) == '/' { slash = i; found = true }
+    }
+    if !found { return "." }
+    if slash == 0 { return "/" }
+    dir[0..slash].clone()
 }
 
 priv fn next_blend(cur: photo_color.BlendMode) -> photo_color.BlendMode {
@@ -134,13 +471,150 @@ priv fn next_blend(cur: photo_color.BlendMode) -> photo_color.BlendMode {
     .Normal
 }
 
-/// Apply one UI message to the Model.
-pub fn update_model(mut s: Model, move msg: Msg) {
+priv fn i32_abs(x: i32) -> i32 { if x < 0 { -x } else { x } }
+
+priv fn default_cmd_params(cmd: str) -> str {
+    if cmd == "filter.blur.gaussian" || cmd == "filter.blur.box" { return "{\"radius\":4}" }
+    if cmd == "filter.sharpen.unsharpMask" { return "{\"amount\":100,\"radius\":2,\"threshold\":2}" }
+    if cmd == "filter.distort.twirl" { return "{\"angle\":120}" }
+    if cmd == "filter.pixelate.mosaic" { return "{\"cell_size\":10}" }
+    if cmd == "filter.lens.vignette" { return "{\"strength\":0.55,\"midpoint\":0.5}" }
+    if cmd == "document.rotate" { return "{\"angle\":90}" }
+    if cmd == "document.flip" { return "{\"axis\":\"horizontal\"}" }
+    "{}"
+}
+
+pub fn update_model(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .SelectTool(tool) => {
             s.session.active_tool = tool
-            s.status = "Tool: ${tool.label()} (${tool.shortcut()})"
+            s.status = "${tool.label()} (${tool.shortcut()})"
         }
+        .SetBrushSize(sz) => {
+            s.session.brush.radius = std.f32.clamp(sz, 1.0, 96.0)
+            s.status = "Brush radius: ${s.session.brush.radius.to_u32()} px"
+        }
+        .SetBrushHardness(h) => {
+            s.session.brush.hardness = photo_color.clamp01(h / 100.0)
+            s.status = "Brush hardness: ${h.to_u32()}%"
+        }
+        .CanvasClick(nx, ny) => {
+            if s.empty_mode { return }
+            let doc_x = (photo_color.clamp01(nx) * s.session.doc.width.to_f32()).to_i32()
+            let doc_y = (photo_color.clamp01(ny) * s.session.doc.height.to_f32()).to_i32()
+            match s.session.active_tool {
+                .Eyedropper => {
+                    let comp = photo_compose.composite_document(s.session.doc)
+                    let px = std.num.clamp(doc_x, 0i32, std.num.max(0i32, comp.width.to_i32() - 1)).to_u32()
+                    let py = std.num.clamp(doc_y, 0i32, std.num.max(0i32, comp.height.to_i32() - 1)).to_u32()
+                    let sampled = comp.get(px, py)
+                    s.session.fg_color = sampled
+                    s.color_picker.value = rgba_to_picker(sampled)
+                    s.status = "Sampled ${sampled.to_hex()} at ($px, $py)"
+                }
+                .Brush => {
+                    let hex = s.session.fg_color.to_hex()
+                    let rad = s.session.brush.radius
+                    let hard = s.session.brush.hardness
+                    let _ = photo_engine.execute(mut s.session, "paint.stroke", "{\"x0\":$doc_x,\"y0\":$doc_y,\"x1\":${doc_x + 2},\"y1\":${doc_y + 2},\"radius\":$rad,\"hardness\":$hard,\"color\":\"$hex\"}")
+                    s.refresh_preview()
+                    s.status = "Painted dab at ($doc_x, $doc_y)"
+                }
+                .Eraser => {
+                    let rad = s.session.brush.radius
+                    let _ = photo_engine.execute(mut s.session, "paint.stroke", "{\"x0\":$doc_x,\"y0\":$doc_y,\"x1\":${doc_x + 2},\"y1\":${doc_y + 2},\"radius\":$rad,\"hardness\":0.6,\"color\":\"#00000000\"}")
+                    s.refresh_preview()
+                    s.status = "Erased at ($doc_x, $doc_y)"
+                }
+                .PaintBucket => {
+                    let hex = s.session.fg_color.to_hex()
+                    let _ = photo_engine.execute(mut s.session, "layer.newFillLayer.solid", "{\"name\":\"Color Fill\",\"color\":\"$hex\"}")
+                    s.refresh_preview()
+                    s.status = "Added Solid Fill ($hex)"
+                }
+                .ShapeRect => {
+                    let hex = s.session.fg_color.to_hex()
+                    let _ = photo_engine.execute(mut s.session, "layer.newShapeLayer.rect", "{\"x\":${doc_x - 60},\"y\":${doc_y - 40},\"w\":120,\"h\":80,\"radius\":10,\"fill\":\"$hex\",\"stroke\":\"#ffffff\",\"stroke_width\":2}")
+                    s.refresh_preview()
+                    s.status = "Placed Rectangle shape at ($doc_x, $doc_y)"
+                }
+                .ShapeEllipse => {
+                    let hex = s.session.fg_color.to_hex()
+                    let _ = photo_engine.execute(mut s.session, "layer.newShapeLayer.ellipse", "{\"cx\":$doc_x,\"cy\":$doc_y,\"rx\":52,\"ry\":52,\"fill\":\"$hex\",\"stroke\":\"#ffffff\",\"stroke_width\":2}")
+                    s.refresh_preview()
+                    s.status = "Placed Ellipse shape at ($doc_x, $doc_y)"
+                }
+                .Text => {
+                    let hex = s.session.fg_color.to_hex()
+                    let _ = photo_engine.execute(mut s.session, "layer.newTextLayer", "{\"text\":\"BLOOD PHOTO\",\"x\":$doc_x,\"y\":$doc_y,\"size\":24,\"color\":\"$hex\",\"bold\":true}")
+                    s.refresh_preview()
+                    s.status = "Placed Type layer at ($doc_x, $doc_y)"
+                }
+                .Zoom => {
+                    s.session.zoom = std.f32.min(4.0, s.session.zoom * 1.25)
+                    s.status = "Zoom ${(s.session.zoom * 100.0).to_u32()}%"
+                }
+                _ => {
+                    s.status = "Cursor ($doc_x, $doc_y) — ${s.session.active_tool.label()}"
+                }
+            }
+        }
+        .CanvasDrag(nx0, ny0, nx1, ny1) => {
+            if s.empty_mode { return }
+            let x0 = (photo_color.clamp01(nx0) * s.session.doc.width.to_f32()).to_i32()
+            let y0 = (photo_color.clamp01(ny0) * s.session.doc.height.to_f32()).to_i32()
+            let x1 = (photo_color.clamp01(nx1) * s.session.doc.width.to_f32()).to_i32()
+            let y1 = (photo_color.clamp01(ny1) * s.session.doc.height.to_f32()).to_i32()
+            match s.session.active_tool {
+                .Brush => {
+                    let hex = s.session.fg_color.to_hex()
+                    let rad = s.session.brush.radius
+                    let hard = s.session.brush.hardness
+                    let _ = photo_engine.execute(mut s.session, "paint.stroke", "{\"x0\":$x0,\"y0\":$y0,\"x1\":$x1,\"y1\":$y1,\"radius\":$rad,\"hardness\":$hard,\"color\":\"$hex\"}")
+                    s.refresh_preview()
+                    s.status = "Brush stroke ($x0,$y0) -> ($x1,$y1)"
+                }
+                .MarqueeRect => {
+                    let rx = std.num.min(x0, x1)
+                    let ry = std.num.min(y0, y1)
+                    let rw = std.num.max(8i32, i32_abs(x1 - x0))
+                    let rh = std.num.max(8i32, i32_abs(y1 - y0))
+                    let _ = photo_engine.execute(mut s.session, "select.rect", "{\"x\":$rx,\"y\":$ry,\"width\":$rw,\"height\":$rh}")
+                    s.refresh_preview()
+                    s.status = "Rect selection ${rw}x${rh} at ($rx,$ry)"
+                }
+                .MarqueeEllipse => {
+                    let rx = std.num.min(x0, x1)
+                    let ry = std.num.min(y0, y1)
+                    let rw = std.num.max(8i32, i32_abs(x1 - x0))
+                    let rh = std.num.max(8i32, i32_abs(y1 - y0))
+                    let _ = photo_engine.execute(mut s.session, "select.ellipse", "{\"x\":$rx,\"y\":$ry,\"width\":$rw,\"height\":$rh}")
+                    s.refresh_preview()
+                    s.status = "Ellipse selection ${rw}x${rh}"
+                }
+                .Move => {
+                    if !s.session.doc.layers.is_empty() {
+                        let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                        s.session.doc.layers[idx].offset_x += (x1 - x0) / 4
+                        s.session.doc.layers[idx].offset_y += (y1 - y0) / 4
+                        s.refresh_preview()
+                        s.status = "Moved ${s.session.doc.layers[idx].name} (${s.session.doc.layers[idx].offset_x}, ${s.session.doc.layers[idx].offset_y})"
+                    }
+                }
+                _ => ()
+            }
+        }
+        .PaintDemoStroke => {
+            s.empty_mode = false
+            let hex = s.session.fg_color.to_hex()
+            let rad = s.session.brush.radius
+            let hard = s.session.brush.hardness
+            let r = photo_engine.execute(mut s.session, "paint.stroke", "{\"x0\":96,\"y0\":130,\"x1\":520,\"y1\":265,\"radius\":$rad,\"hardness\":$hard,\"color\":\"$hex\"}")
+            s.refresh_preview()
+            s.status = r.message
+        }
+
+        // Layers
         .SelectLayer(idx) => {
             if idx < s.session.doc.layers.len() {
                 s.session.active_layer = idx
@@ -162,17 +636,17 @@ pub fn update_model(mut s: Model, move msg: Msg) {
                 s.session.doc.layers[idx].blend_mode = nb
                 s.session.commit("Blend: ${nb.label()}")
                 s.refresh_preview()
-                s.status = "Blend mode: ${nb.label()}"
+                s.status = "Blend Mode: ${nb.label()}"
             }
         }
-        .SetLayerOpacity(v) => {
+        .SetLayerOpacity(pct) => {
             if !s.session.doc.layers.is_empty() {
                 let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
-                s.session.doc.layers[idx].opacity = photo_color.clamp01(v)
-                s.session.commit("Opacity")
+                let next = photo_color.clamp01(pct / 100.0)
+                s.session.doc.layers[idx].opacity = next
+                s.session.commit("Opacity ${pct.to_u32()}%")
                 s.refresh_preview()
-                let pct = (s.session.doc.layers[idx].opacity * 100.0).to_u32()
-                s.status = "Opacity: ${pct}%"
+                s.status = "Opacity: ${pct.to_u32()}%"
             }
         }
         .AddPixelLayer => {
@@ -184,15 +658,107 @@ pub fn update_model(mut s: Model, move msg: Msg) {
         .AddShapeLayer => {
             s.empty_mode = false
             let hex = s.session.fg_color.to_hex()
-            let r = photo_engine.execute(mut s.session, "layer.newShapeLayer.ellipse", "{\"cx\":160,\"cy\":110,\"rx\":46,\"ry\":46,\"fill\":\"$hex\",\"stroke\":\"#ffffff\",\"stroke_width\":2}")
+            let r = photo_engine.execute(mut s.session, "layer.newShapeLayer.ellipse", "{\"cx\":340,\"cy\":220,\"rx\":64,\"ry\":64,\"fill\":\"$hex\",\"stroke\":\"#ffffff\",\"stroke_width\":2}")
             s.refresh_preview()
             s.status = r.message
         }
         .AddTextLayer => {
             s.empty_mode = false
-            let r = photo_engine.execute(mut s.session, "layer.newTextLayer", "{\"text\":\"HERO\",\"x\":40,\"y\":36,\"size\":24,\"color\":\"#ffffff\",\"bold\":true}")
+            let r = photo_engine.execute(mut s.session, "layer.newTextLayer", "{\"text\":\"HERO STUDIO\",\"x\":46,\"y\":42,\"size\":24,\"color\":\"#ffffff\",\"bold\":true}")
             s.refresh_preview()
             s.status = r.message
+        }
+        .AddMaskToActive => {
+            if !s.session.doc.layers.is_empty() {
+                let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                let mask = if !s.session.doc.selection.is_empty() {
+                    photo_doc.LayerMask.from_selection(s.session.doc.selection)
+                } else {
+                    photo_doc.LayerMask.revealed(s.session.doc.width, s.session.doc.height)
+                }
+                s.session.doc.layers[idx].mask = .Some(move mask)
+                s.session.commit("Add Layer Mask")
+                s.refresh_preview()
+                s.status = "Added mask to ${s.session.doc.layers[idx].name}"
+            }
+        }
+        .ToggleDropShadow => {
+            if !s.session.doc.layers.is_empty() {
+                let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                let was = s.session.doc.layers[idx].styles.drop_shadow.enabled
+                s.session.doc.layers[idx].styles.drop_shadow.enabled = !was
+                s.session.commit("Toggle Drop Shadow")
+                s.refresh_preview()
+                s.status = if !was { "Enabled Drop Shadow" } else { "Disabled Drop Shadow" }
+            }
+        }
+        .ToggleOuterGlow => {
+            if !s.session.doc.layers.is_empty() {
+                let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                let was = s.session.doc.layers[idx].styles.outer_glow.enabled
+                s.session.doc.layers[idx].styles.outer_glow.enabled = !was
+                s.session.commit("Toggle Outer Glow")
+                s.refresh_preview()
+                s.status = if !was { "Enabled Outer Glow" } else { "Disabled Outer Glow" }
+            }
+        }
+        .ToggleStrokeStyle => {
+            if !s.session.doc.layers.is_empty() {
+                let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                let was = s.session.doc.layers[idx].styles.stroke.enabled
+                s.session.doc.layers[idx].styles.stroke.enabled = !was
+                s.session.commit("Toggle Stroke")
+                s.refresh_preview()
+                s.status = if !was { "Enabled Layer Stroke" } else { "Disabled Layer Stroke" }
+            }
+        }
+        .SetDropShadowDistance(d) => {
+            if !s.session.doc.layers.is_empty() {
+                let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                s.session.doc.layers[idx].styles.drop_shadow.distance = d
+                s.session.doc.layers[idx].styles.drop_shadow.enabled = true
+                s.refresh_preview()
+            }
+        }
+        .SetDropShadowBlur(b) => {
+            if !s.session.doc.layers.is_empty() {
+                let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                s.session.doc.layers[idx].styles.drop_shadow.blur_radius = b
+                s.session.doc.layers[idx].styles.drop_shadow.enabled = true
+                s.refresh_preview()
+            }
+        }
+        .SetDropShadowOpacity(op) => {
+            if !s.session.doc.layers.is_empty() {
+                let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                s.session.doc.layers[idx].styles.drop_shadow.opacity = photo_color.clamp01(op / 100.0)
+                s.session.doc.layers[idx].styles.drop_shadow.enabled = true
+                s.refresh_preview()
+            }
+        }
+        .SetOuterGlowBlur(b) => {
+            if !s.session.doc.layers.is_empty() {
+                let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                s.session.doc.layers[idx].styles.outer_glow.blur_radius = b
+                s.session.doc.layers[idx].styles.outer_glow.enabled = true
+                s.refresh_preview()
+            }
+        }
+        .SetOuterGlowOpacity(op) => {
+            if !s.session.doc.layers.is_empty() {
+                let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                s.session.doc.layers[idx].styles.outer_glow.opacity = photo_color.clamp01(op / 100.0)
+                s.session.doc.layers[idx].styles.outer_glow.enabled = true
+                s.refresh_preview()
+            }
+        }
+        .SetStrokeSize(sz) => {
+            if !s.session.doc.layers.is_empty() {
+                let idx = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+                s.session.doc.layers[idx].styles.stroke.size = sz
+                s.session.doc.layers[idx].styles.stroke.enabled = true
+                s.refresh_preview()
+            }
         }
         .DuplicateLayer => {
             let r = photo_engine.execute(mut s.session, "layer.duplicate", "{}")
@@ -224,57 +790,176 @@ pub fn update_model(mut s: Model, move msg: Msg) {
             let r = photo_engine.execute(mut s.session, "document.flatten", "{}")
             s.refresh_preview()
             s.status = r.message
+            s.push_toast("Document Flattened", "Merged all visible layers into one pixel layer", .Success)
+        }
+
+        // File Management Modals
+        .OpenModal(m) => {
+            s.modal = m
+            if m == .OpenFile {
+                s.pending_io = .Some(.ListDir(s.current_dir.clone()))
+            } else if m == .ExportAs {
+                let stem = strip_ext(s.session.doc.name)
+                s.export_path = "$stem.${s.export_format.ext()}"
+            }
+        }
+        .CloseModal => { s.modal = .None }
+        .SetNewDocName(name) => { s.new_doc_name = name }
+        .SetNewDocWidth(w) => { s.new_doc_w = std.f32.clamp(w, 64.0, 4096.0) }
+        .SetNewDocHeight(h) => { s.new_doc_h = std.f32.clamp(h, 64.0, 4096.0) }
+        .SetNewDocBg(idx) => { s.new_doc_bg = idx }
+        .ApplyNewDocPreset(name, w, h) => {
+            s.new_doc_name = name
+            s.new_doc_w = w.to_f32()
+            s.new_doc_h = h.to_f32()
+        }
+        .ConfirmNewDoc => {
+            let w = std.num.clamp(s.new_doc_w.to_u32(), 64u32, 4096u32)
+            let h = std.num.clamp(s.new_doc_h.to_u32(), 64u32, 4096u32)
+            let bg: Option<photo_color.Rgba8> = match s.new_doc_bg {
+                1 => .None
+                2 => .Some(photo_color.Rgba8.black())
+                _ => .Some(photo_color.Rgba8.white())
+            }
+            let name = if s.new_doc_name.trim().is_empty() { "untitled.bphoto" } else { s.new_doc_name.clone() }
+            let doc = photo_doc.Document.new(name, w, h, bg)
+            s.session = photo_engine.Session.new(doc)
+            s.empty_mode = false
+            s.modal = .None
+            s.refresh_preview()
+            s.status = "Created $name (${w}x${h})"
+            s.push_toast("New Document Created", "$name (${w} x ${h} px)", .Success)
         }
         .NewDemoDoc => {
-            let doc = photo_engine.sample_landscape_document(320, 220)
+            let doc = photo_engine.sample_landscape_document(680, 440)
             s.session = photo_engine.Session.new(doc)
             s.empty_mode = false
+            s.modal = .None
             s.refresh_preview()
-            s.status = "Loaded Sunset Coast demo composition"
+            s.status = "Opened sunset-coast.bphoto"
+            s.push_toast("Sample Opened", "sunset-coast.bphoto (7 layered demo)", .Accent)
         }
-        .NewBlankDoc => {
-            let doc = photo_doc.Document.new("Untitled", 320, 220, .Some(photo_color.Rgba8.white()))
-            s.session = photo_engine.Session.new(doc)
-            s.empty_mode = false
-            s.refresh_preview()
-            s.status = "Created blank 320x220 canvas"
+        .SetOpenPath(p) => { s.open_path_input = p }
+        .BrowseDir(dir) => {
+            s.current_dir = dir.clone()
+            s.pending_io = .Some(.ListDir(dir))
         }
+        .BrowseParentDir => {
+            let up = parent_dir(s.current_dir)
+            s.current_dir = up.clone()
+            s.pending_io = .Some(.ListDir(up))
+        }
+        .RequestOpenFile(path) => {
+            let trimmed = path.trim()
+            if trimmed.is_empty() { return }
+            s.open_path_input = trimmed.clone()
+            s.modal = .None
+            s.pending_io = .Some(.OpenFile(trimmed.clone()))
+            s.status = "Opening $trimmed..."
+        }
+        .RequestSave => {
+            if s.session.path is .Some(p) {
+                s.pending_io = .Some(.SaveFile(p.clone()))
+                s.status = "Saving $p..."
+            } else {
+                let stem = strip_ext(s.session.doc.name)
+                s.export_format = .Bphoto
+                s.export_path = "$stem.bphoto"
+                s.modal = .ExportAs
+            }
+        }
+        .SetExportPath(p) => { s.export_path = p }
+        .SetExportFormat(fmt) => {
+            s.export_format = fmt
+            let stem = strip_ext(s.export_path)
+            s.export_path = "$stem.${fmt.ext()}"
+        }
+        .SetExportQuality(q) => { s.export_quality = std.f32.clamp(q, 10.0, 100.0) }
+        .SetExportScale(sc) => { s.export_scale = std.f32.clamp(sc, 25.0, 200.0) }
+        .ConfirmExport => {
+            let path = s.export_path.trim()
+            if path.is_empty() { return }
+            s.modal = .None
+            s.pending_io = .Some(.ExportFile {
+                path: path.clone()
+                format: s.export_format
+                quality: s.export_quality.to_u32()
+                scale: s.export_scale / 100.0
+            })
+            s.status = "Exporting $path..."
+        }
+
+        // Commands, curves, filters
         .ApplyCommand(cmd, params) => {
             s.empty_mode = false
             let r = photo_engine.execute(mut s.session, cmd, params)
             s.refresh_preview()
             s.status = r.message
         }
-        .SetBrightness(v) => { s.adj_brightness = v }
-        .SetContrast(v) => { s.adj_contrast = v }
-        .SetVibrance(v) => { s.adj_vibrance = v }
-        .ApplyLiveAdjust => {
+        .SetCurveLift(v) => {
+            s.curve_lift = photo_color.clamp01(v / 100.0)
+            s.curve_chart = build_curve_chart(s.curve_lift, s.curve_mid, s.curve_gain)
+        }
+        .SetCurveMid(v) => {
+            s.curve_mid = photo_color.clamp01(v / 100.0)
+            s.curve_chart = build_curve_chart(s.curve_lift, s.curve_mid, s.curve_gain)
+        }
+        .SetCurveGain(v) => {
+            s.curve_gain = photo_color.clamp01(v / 100.0)
+            s.curve_chart = build_curve_chart(s.curve_lift, s.curve_mid, s.curve_gain)
+        }
+        .ResetCurve => {
+            s.curve_lift = 0.0
+            s.curve_mid = 0.50
+            s.curve_gain = 1.0
+            s.curve_chart = build_curve_chart(s.curve_lift, s.curve_mid, s.curve_gain)
+            s.status = "Reset Tone Curve to linear"
+        }
+        .ApplyCurveLayer => {
             s.empty_mode = false
             let _ = photo_engine.execute(
                 mut s.session,
-                "layer.newAdjustmentLayer.brightnessContrast",
-                "{\"brightness\":${s.adj_brightness},\"contrast\":${s.adj_contrast}}",
+                "layer.newAdjustmentLayer.curves",
+                "{\"lift\":${s.curve_lift},\"mid\":${s.curve_mid},\"gain\":${s.curve_gain}}",
             )
-            if s.adj_vibrance.abs() > 0.5 {
-                let _ = photo_engine.execute(
-                    mut s.session,
-                    "layer.newAdjustmentLayer.vibrance",
-                    "{\"vibrance\":${s.adj_vibrance}}",
-                )
-            }
             s.refresh_preview()
-            s.status = "Added non-destructive adjustment layer(s)"
+            s.status = "Added Curves adjustment layer"
+            s.push_toast("Curves Applied", "Added non-destructive Curves layer", .Success)
         }
-        .PickSwatch(r, g, b) => {
-            s.session.fg_color = photo_color.Rgba8.rgb(r, g, b)
+        .SetFilterRadius(r) => { s.filter_radius = std.f32.clamp(r, 1.0, 24.0) }
+        .SetFilterAmount(a) => { s.filter_amount = std.f32.clamp(a, 10.0, 200.0) }
+
+        // Color picker
+        .ColorChanged(ev) => {
+            s.color_picker.apply(ev, mut cmds)
+            s.session.fg_color = picker_to_rgba(s.color_picker.value)
+            s.status = "Foreground: ${s.session.fg_color.to_hex()}"
+        }
+        .ColorAreaChanged(pc) => {
+            s.color_picker.value = pc
+            s.session.fg_color = picker_to_rgba(pc)
+            s.status = "Foreground: ${s.session.fg_color.to_hex()}"
+        }
+        .ColorHueChanged(pc) => {
+            s.color_picker.value = pc
+            s.session.fg_color = picker_to_rgba(pc)
             s.status = "Foreground: ${s.session.fg_color.to_hex()}"
         }
         .SwapColors => {
             let tmp = s.session.fg_color
             s.session.fg_color = s.session.bg_color
             s.session.bg_color = tmp
-            s.status = "Swapped FG/BG colors"
+            s.color_picker.value = rgba_to_picker(s.session.fg_color)
+            s.status = "Swapped Foreground & Background"
         }
+        .ResetColors => {
+            s.session.fg_color = photo_color.Rgba8.white()
+            s.session.bg_color = photo_color.Rgba8.black()
+            s.color_picker.value = rgba_to_picker(s.session.fg_color)
+            s.status = "Reset FG/BG to Default"
+        }
+
+        // View & Navigation
         .ZoomIn => {
             s.session.zoom = std.f32.min(4.0, s.session.zoom * 1.25)
             s.status = "Zoom ${(s.session.zoom * 100.0).to_u32()}%"
@@ -290,27 +975,66 @@ pub fn update_model(mut s: Model, move msg: Msg) {
         .Undo => {
             if s.session.undo() {
                 s.refresh_preview()
-                s.status = "Undone"
+                s.status = "Undo"
             } else { s.status = "Nothing to undo" }
         }
         .Redo => {
             if s.session.redo() {
                 s.refresh_preview()
-                s.status = "Redone"
+                s.status = "Redo"
             } else { s.status = "Nothing to redo" }
         }
-        .SetTab(tab) => { s.right_tab = tab }
+        .JumpHistory(idx) => {
+            if s.session.jump_history(idx) {
+                s.refresh_preview()
+                s.status = "History state #${idx + 1}: ${s.session.history.entries[idx].label}"
+            }
+        }
+        .SetTopTab(nav) => {
+            let idx = nav.focus(mut cmds)
+            s.top_tab = match idx {
+                1 => .Adjustments
+                2 => .Histogram
+                3 => .Filters
+                4 => .Color
+                _ => .Properties
+            }
+        }
+        .SetBottomTab(nav) => {
+            let idx = nav.focus(mut cmds)
+            s.bottom_tab = if idx == 1 { .History } else { .Layers }
+        }
+        .HistChartEvent(ev) => { let _ = s.hist_chart_state.apply(ev) }
+        .CurveChartEvent(ev) => { let _ = s.curve_chart_state.apply(ev) }
+        .ToggleCommandPalette => {
+            if s.cmd_palette.overlay.open {
+                let _ = s.cmd_palette.apply(.Close, mut cmds)
+            } else {
+                let _ = s.cmd_palette.apply(.Open { trigger: ui.Id.none(), first: ui.Id.none() }, mut cmds)
+            }
+        }
+        .PaletteEvent(ev) => {
+            if s.cmd_palette.apply(ev, mut cmds) is .Some(idx) {
+                if idx < s.command_ids.len() {
+                    let cmd = s.command_ids[idx].clone()
+                    let r = photo_engine.execute(mut s.session, cmd, default_cmd_params(cmd))
+                    s.refresh_preview()
+                    s.status = r.message.clone()
+                    s.push_toast(cmd, r.message, if r.ok { .Success } else { .Warning })
+                }
+            }
+        }
+        .DismissToast(key) => {
+            let kept: Vec<poraui.Toast> = []
+            for t in s.toasts {
+                if t.key != key { kept.push(t.clone()) }
+            }
+            s.toasts = kept
+        }
         .ToggleTheme => {
             s.dark = !s.dark
-            s.theme = if s.dark { poraui.theme.Theme.dark() } else { poraui.theme.Theme.light() }
-            s.status = if s.dark { "Theme: Dark Studio" } else { "Theme: Light Studio" }
-        }
-        .PaintDemoStroke => {
-            s.empty_mode = false
-            let hex = s.session.fg_color.to_hex()
-            let r = photo_engine.execute(mut s.session, "paint.stroke", "{\"x0\":40,\"y0\":60,\"x1\":260,\"y1\":150,\"radius\":9,\"hardness\":0.5,\"color\":\"$hex\"}")
-            s.refresh_preview()
-            s.status = r.message
+            s.theme = make_theme(s.dark)
+            s.status = if s.dark { "Appearance: Dark Studio" } else { "Appearance: Light Studio" }
         }
         .NoOp => ()
     }
@@ -318,5 +1042,5 @@ pub fn update_model(mut s: Model, move msg: Msg) {
 
 impl ui.App<Msg> for Model {
     fn draw(s: Model, mut v: ui.View<Msg>) { draw_editor(s, mut v) }
-    fn on(mut s: Model, msg: Msg, mut _cmds: ui.Cmds<Msg>) { update_model(mut s, msg.clone()) }
+    fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) { update_model(mut s, msg.clone(), mut cmds) }
 }
