@@ -999,8 +999,8 @@ priv fn draw_image_canvas_modal(s: Model, mut v: ui.View<Msg>) {
     ) { mut v =>
         // Image Size & Resample
         poraui.text(mut v, "im_hdr", "Image Size (Current: ${s.session.doc.width} × ${s.session.doc.height} px)", t, poraui.Text { size: 12.0, face: ui.FACE_SEMIBOLD })
-        poraui.slider(mut v, "rz_w", "Width (px)", s.resize_w, t, poraui.Slider { min: 64.0, max: 2560.0, step: 16.0, width: 472.0 }) { val => .SetResizeW(val) }
-        poraui.slider(mut v, "rz_h", "Height (px)", s.resize_h, t, poraui.Slider { min: 64.0, max: 2560.0, step: 16.0, width: 472.0 }) { val => .SetResizeH(val) }
+        poraui.slider(mut v, "rz_w", "Width (px)", s.resize_w, t, poraui.Slider { min: 64.0, max: 2560.0, step: 1.0, width: 472.0 }) { val => .SetResizeW(val) }
+        poraui.slider(mut v, "rz_h", "Height (px)", s.resize_h, t, poraui.Slider { min: 64.0, max: 2560.0, step: 1.0, width: 472.0 }) { val => .SetResizeH(val) }
         v.row("resamp_row", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
             poraui.label(mut v, "rl", "Resample", false, t)
             v.spacer("s", .Fill, .Hug)

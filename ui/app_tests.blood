@@ -59,6 +59,8 @@ test "image canvas modal, guides, grid, and live type layer editor" {
     h.model.modal = .ImageCanvas
     h.redraw()
     let _ = h.settle(30)
+    // The size on screen is the real one, not one rounded to a step.
+    assert h.speak("root/modal_image/place/panel/rz_w/slider/action").contains("680")
     assert h.click("root/modal_image/place/panel/gd_sw/add_hg")
     assert h.model.session.doc.guides.len() == 1
     assert h.click("root/modal_image/place/panel/im_acts/close_im")
