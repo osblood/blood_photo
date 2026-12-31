@@ -1,4 +1,4 @@
-# blood_photo: headless OSchema RPC server & CLI (hphoto, server/) and native GPU desktop window (hphoto_ui, ui/).
+# blood_photo: headless OSchema RPC server & CLI (`hphoto`, server/) and native GPU PoraUI window (`hphoto_ui`, ui/).
 NAME     = hphoto
 CONTRACT = blood_photo
 DIR      = server
@@ -7,22 +7,30 @@ UI_HOME ?= $(if $(wildcard $(HOME)/.local/blood-ui-0.0.28),$(HOME)/.local/blood-
 OWN_LIBS := $(addprefix lib/,$(shell cat lib.own))
 
 ##@ Desktop Window (ui/)
-.PHONY: ui app install-ui ui-run test-libs test-server test-app snap docs-check docs-build
-ui: libs ## Build the desktop photo editor window in target/hphoto_ui
+.PHONY: ui app install-ui ui-run run-ui test-libs test-server test-app snap docs-check docs-build
+ui: libs ## Build the native GPU desktop window in target/hphoto_ui
 	@mkdir -p target
 	@$(BLOOD_LIB)/scripts/build_window.py hphoto_ui.main target/hphoto_ui.new && mv -f target/hphoto_ui.new target/hphoto_ui
 
+# The build farm runs `release` and then `app`, collecting target/hphoto and target/hphoto_ui.
 app: ui
 
 install-ui: ui ## Build and install hphoto_ui into ~/hero/bin
 	@mkdir -p $(BIN) && cp target/hphoto_ui $(BIN)/hphoto_ui.new && mv -f $(BIN)/hphoto_ui.new $(BIN)/hphoto_ui
 
+# `make install` builds and installs both hphoto (backend) and hphoto_ui (frontend).
 install: install-ui
 
 ui-run: ui ## Launch the desktop Blood Photo window
 	@exec $(wildcard $(UI_HOME)/bin/ui-run) target/hphoto_ui
 
-##@ Additional Checks & Visual QA
+# `make run` builds and installs both front and back, restarts the backend, and opens the UI window.
+run: run-ui
+run-ui: install ## Build front & back, restart hphoto, and open hphoto_ui
+	@$(BIN)/$(NAME) --restart || true
+	@exec $(wildcard $(UI_HOME)/bin/ui-run) $(BIN)/hphoto_ui
+
+##@ Verification & Docs
 test-libs: libs ## Run unit tests for all 6 pure Blood photo libraries
 	@$(BLOOD) test --guard $(OWN_LIBS)
 
