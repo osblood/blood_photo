@@ -13,7 +13,7 @@ Each repo-owned library is listed in `lib.own` and committed to Git, while share
 | `photo_doc` | `lib/photo_doc` | pure (`[]`) | `Document`, `Layer`, `LayerKind`, `LayerMask`, 17 `Adjustment` definitions, `LayerStyles`, `VectorShape`, `History` |
 | `photo_compose` | `lib/photo_compose` | pure (`[]`) | Recursive layer compositor, adjustment evaluator, pixel filters, SDF vector/gradient/style renderer, brush engine |
 | `photo_io` | `lib/photo_io` | `[.Fs]` | PNG/JPEG/BMP/GIF/WebP/SVG, QOI, TGA, PPM, `.bphoto`, OpenRaster (`.ora`), and Photoshop (`.psd`) codecs |
-| `photo_engine` | `lib/photo_engine` | `[.Fs]` | Interactive `Session`, Undo/Redo commit discipline, 61 JSON-parameterized commands, batch action runner |
+| `photo_engine` | `lib/photo_engine` | `[.Fs]` | Interactive `Session`, Undo/Redo commit discipline, 103 JSON-parameterized commands, batch action runner |
 | `hphoto` | `app` | UI + `[.Fs, ...]` | Unified CLI subcommands, PoraUI desktop workspace, `poraui.capture` scenes, `ui_debug` live socket |
 
 ## Dependency Direction

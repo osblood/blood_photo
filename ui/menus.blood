@@ -53,7 +53,6 @@ pub fn menu_items(s: Model, menu: u64) -> Vec<MenuItem> {
             go("Save", .RequestSave, "⌘S"),
             go("Save As…", .SaveAs, "⇧⌘S"),
             go("Export As…", .StartExport, "⌥⇧⌘S"),
-            go("Quick Export as PNG", .QuickExportPng),
             line(),
             go("Open Sunset Demo", .NewDemoDoc),
         ]

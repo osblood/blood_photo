@@ -44,7 +44,7 @@ hphoto new demo.psd --width 640 --height 440 --demo
 
 ### Execute a command pipeline
 
-Chain any number of `--cmd` / `--params` steps from the 61-command registry:
+Chain any number of `--cmd` / `--params` steps from the 103-command registry:
 
 ```bash
 hphoto run photo.png \

@@ -198,7 +198,6 @@ pub enum Msg {
     RequestSave
     SaveAs
     StartExport
-    QuickExportPng
     SetExportPath(str)
     SetExportFormat(photo_io.Format)
     SetExportQuality(f32)
@@ -212,9 +211,6 @@ pub enum Msg {
     SetCurveGain(f32)
     ResetCurve
     ApplyCurveLayer
-    SetFilterRadius(f32)
-    SetFilterAmount(f32)
-    SetFilterAngle(f32)
 
     // Color picker & swatches
     ColorChanged(poraui.ColorEvent)
@@ -306,9 +302,6 @@ pub struct Model {
     pub curve_lift: f32 = 0.04
     pub curve_mid: f32 = 0.54
     pub curve_gain: f32 = 0.96
-    pub filter_radius: f32 = 4.0
-    pub filter_amount: f32 = 85.0
-    pub filter_angle: f32 = 35.0
     pub resize_w: f32 = 680.0
     pub resize_h: f32 = 440.0
     pub resample_mode: u64 = 1
@@ -799,16 +792,6 @@ pub fn parent_dir(dir: str) -> str {
     if !found { return "." }
     if slash == 0 { return "/" }
     dir[0..slash].clone()
-}
-
-priv fn next_blend(cur: photo_color.BlendMode) -> photo_color.BlendMode {
-    let all = photo_color.all_layer_blend_modes()
-    for i in 0..all.len() {
-        if all[i] == cur {
-            return all[(i + 1) % all.len()]
-        }
-    }
-    .Normal
 }
 
 priv fn next_grad_style(cur: photo_doc.GradientStyle) -> photo_doc.GradientStyle {
@@ -1913,12 +1896,6 @@ pub fn update_model(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.layered_format() { s.export_format = .Png }
             update_model(mut s, .OpenModal(.ExportAs), mut cmds)
         }
-        .QuickExportPng => {
-            let stem = strip_ext(s.session.doc.name)
-            let path = "$stem.png"
-            s.pending_io = .Some(.ExportFile { path: path.clone(), format: .Png, quality: 100, scale: 1.0 })
-            s.status = "Quick Export PNG -> $path..."
-        }
         .SetExportPath(p) => { s.export_path = p }
         .SetExportFormat(fmt) => {
             s.export_format = fmt
@@ -1981,9 +1958,6 @@ pub fn update_model(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.status = "Added Curves adjustment layer"
             s.push_toast("Curves Applied", "Added non-destructive Curves layer", .Success)
         }
-        .SetFilterRadius(r) => { s.filter_radius = std.f32.clamp(r, 1.0, 24.0) }
-        .SetFilterAmount(a) => { s.filter_amount = std.f32.clamp(a, 10.0, 200.0) }
-        .SetFilterAngle(a) => { s.filter_angle = std.f32.clamp(a, 0.0, 360.0) }
 
         // Color picker
         .ColorChanged(ev) => {

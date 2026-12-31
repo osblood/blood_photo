@@ -12,7 +12,7 @@ priv const OWN_HELP: str = "
   new <OUT> [--demo]       create a blank canvas or layered Sunset Coast demo
   run <IN> --cmd ...       execute non-destructive command pipeline headlessly
   batch --actions <JSON>   batch process a directory of images
-  commands [--json]        list all 61 registered photo_engine commands
+  commands [--json]        list all 103 registered photo_engine commands
 "
 
 priv fn about(carried: rpcbin.Carried) -> command_line.About {

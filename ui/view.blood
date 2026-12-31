@@ -961,6 +961,8 @@ priv fn draw_layer_styles_modal(s: Model, mut v: ui.View<Msg>) {
             poraui.slider(mut v, "og_blur", "Outer Glow Radius", l.styles.outer_glow.blur_radius, t, poraui.Slider { min: 1.0, max: 32.0, step: 1.0, width: 452.0 }) { val => .SetOuterGlowBlur(val) }
             poraui.slider(mut v, "og_op", "Outer Glow Opacity (%)", l.styles.outer_glow.opacity * 100.0, t, poraui.Slider { min: 0.0, max: 100.0, step: 5.0, width: 452.0 }) { val => .SetOuterGlowOpacity(val) }
 
+            poraui.slider(mut v, "is_dist", "Inner Shadow Distance", l.styles.inner_shadow.distance, t, poraui.Slider { min: 0.0, max: 40.0, step: 1.0, width: 452.0 }) { val => .SetInnerShadowDistance(val) }
+
             poraui.separator(mut v, "s2", .Horizontal, t)
 
             // Stroke, Color Overlay, Bevel & Emboss

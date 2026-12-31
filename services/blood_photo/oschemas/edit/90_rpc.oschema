@@ -11,6 +11,6 @@ service EditService {
   selection_set(request: SelectionSet)     -> EditResult          error: Failed @auth("photo.edit") # create, feather, invert, or clear the active selection mask
   command_exec(request: CommandExec)       -> CommandExecResult   error: Failed @auth("photo.edit") # execute any registered photo_engine JSON command
   command_batch(request: CommandBatch)     -> [CommandExecResult] error: Failed @auth("photo.edit") # execute a sequence of photo_engine commands
-  command_list()                           -> [CommandSpec]                     @auth("photo.edit") @readonly # list all 61 registered engine commands
+  command_list()                           -> [CommandSpec]                     @auth("photo.edit") @readonly # list all 103 registered engine commands
   histogram_compute(document_id: str)      -> HistogramSummary    error: Failed @auth("photo.edit") @readonly # compute composite luminance histogram and statistics
 }

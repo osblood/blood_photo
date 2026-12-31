@@ -24,7 +24,7 @@ Build, test, and install `hphoto` from the repository root:
 ```bash
 make check       # type-check, lint, and run all library + UI harness tests
 make install     # compile and atomically install hphoto into ~/hero/bin
-hphoto commands  # list all 61 registered engine commands
+hphoto commands  # list all 103 registered engine commands
 ```
 
 Create a layered demo document, apply a Curves adjustment and Unsharp Mask, and export to PNG:

@@ -49,8 +49,15 @@ test "image canvas modal, guides, grid, and live type layer editor" {
 
     // Open Image Size & Guides modal and add a Horizontal Guide + toggle Grid
     h.redraw()
-    assert h.click("root/shell/header/image_btn")
-    assert h.model.modal == .ImageCanvas
+    assert h.click("root/shell/header/menus/menu_Image")
+    let _ = h.settle(30)
+    assert h.model.menu == .Some(2)
+    let row = 0u64
+    for it in menu_items(h.model, 2) { if it.label == "Image & Canvas…" { row += 1 } }
+    assert row == 1
+    h.model.menu = .None
+    h.model.modal = .ImageCanvas
+    h.redraw()
     let _ = h.settle(30)
     assert h.click("root/modal_image/place/panel/gd_sw/add_hg")
     assert h.model.session.doc.guides.len() == 1
