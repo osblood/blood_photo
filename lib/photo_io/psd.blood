@@ -1,0 +1,411 @@
+/// Pure-Blood Photoshop PSD (version 1, 8-bit RGB/RGBA) binary reader & writer.
+/// Supports File Header, Color Mode Data, Image Resources, Layer & Mask Information (8BIM blend keys,
+/// opacity, visibility, layer bounds, Pascal names, raw & PackBits RLE channels), and Merged Image Data.
+namespace photo_io
+
+priv fn read_u16_be(b: [u8], at: u64) -> u16 {
+    ((b[at].to_u16() << 8) | b[at + 1].to_u16())
+}
+
+priv fn read_i16_be(b: [u8], at: u64) -> i16 {
+    let v = read_u16_be(b, at).to_i32()
+    if v >= 32768 { (v - 65536).to_i16() } else { v.to_i16() }
+}
+
+priv fn read_u32_be(b: [u8], at: u64) -> u32 {
+    (b[at].to_u32() << 24) | (b[at + 1].to_u32() << 16) | (b[at + 2].to_u32() << 8) | b[at + 3].to_u32()
+}
+
+priv fn read_i32_be(b: [u8], at: u64) -> i32 {
+    read_u32_be(b, at).to_i32()
+}
+
+/// Decode PackBits RLE row into `expected` bytes.
+priv fn decode_packbits_row(src: [u8], pos_in: u64, end: u64, expected: u64) -> (Vec<u8>, u64) {
+    let pos = pos_in
+    let out = Vec.with_capacity<u8>(expected)
+    while out.len() < expected && pos < end {
+        let n = src[pos].to_i32()
+        pos += 1
+        if n <= 127 {
+            let count = (n + 1).to_u64()
+            for _ in 0..count {
+                if pos < end && out.len() < expected { out.push(src[pos]); pos += 1 }
+            }
+        } else if n > 128 {
+            let count = (257 - n).to_u64()
+            let val: u8 = if pos < end { let v = src[pos]; pos += 1; v } else { 0 }
+            for _ in 0..count {
+                if out.len() < expected { out.push(val) }
+            }
+        }
+    }
+    if expected > out.len() { out.resize_u8(expected, 0) }
+    (out, pos)
+}
+
+/// Encode one scanline with PackBits RLE.
+priv fn encode_packbits_row(row: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(row.len() + 8)
+    let i: u64 = 0
+    let n = row.len()
+    while i < n {
+        // Check for run >= 3
+        let run: u64 = 1
+        while i + run < n && run < 128 && row[i + run] == row[i] { run += 1 }
+        if run >= 3 {
+            out.push_byte((257 - run.to_i32()).to_u8())
+            out.push_byte(row[i])
+            i += run
+        } else {
+            let start = i
+            let lit: u64 = 0
+            while i < n && lit < 128 {
+                if i + 2 < n && row[i] == row[i + 1] && row[i] == row[i + 2] { break }
+                i += 1
+                lit += 1
+            }
+            out.push_byte((lit - 1).to_u8())
+            for k in start..(start + lit) { out.push_byte(row[k]) }
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+@derive(Copy)
+priv struct PsdChanRef {
+    id: i16
+    data_len: u64
+}
+
+priv struct PsdLayerRec {
+    top: i32
+    left: i32
+    bottom: i32
+    right: i32
+    channels: Vec<PsdChanRef>
+    blend: photo_color.BlendMode
+    opacity: u8
+    visible: bool
+    name: str
+}
+
+/// Decode a channel plane (raw or PackBits RLE) of `w x h` bytes.
+priv fn decode_psd_channel_plane(bytes: [u8], pos: u64, data_len: u64, w: u32, h: u32) -> Vec<u8> {
+    let total = w.to_u64() * h.to_u64()
+    if data_len < 2 || pos + data_len > bytes.len() || total == 0 {
+        return Vec.filled<u8>(total, 0u8)
+    }
+    let comp = read_u16_be(bytes, pos)
+    let start = pos + 2
+    let end = pos + data_len
+    if comp == 0 {
+        let out = Vec.with_capacity<u8>(total)
+        let avail = std.num.min(total, end - start)
+        for i in 0..avail { out.push(bytes[start + i]) }
+        if total > out.len() { out.resize_u8(total, 0) }
+        return out
+    }
+    if comp == 1 {
+        let counts_end = start + h.to_u64() * 2
+        if counts_end > end { return Vec.filled<u8>(total, 0u8) }
+        let out = Vec.with_capacity<u8>(total)
+        let cur = counts_end
+        for row in 0..h.to_u64() {
+            let row_bytes = read_u16_be(bytes, start + row * 2).to_u64()
+            let row_end = std.num.min(cur + row_bytes, end)
+            let (decoded, _) = decode_packbits_row(bytes, cur, row_end, w.to_u64())
+            for b in decoded { out.push(b) }
+            cur = row_end
+        }
+        return out
+    }
+    Vec.filled<u8>(total, 0u8)
+}
+
+/// Encode a `Document` into a valid Photoshop `.psd` file with layered 8BIM records and merged composite image.
+pub fn encode_psd(doc: photo_doc.Document) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    // 1. File Header (26 bytes): 8BPS, version 1, 6 reserved bytes, 4 channels (RGBA), H, W, 8-bit, RGB(3)
+    out.push_str("8BPS")
+    out.push_u16_be(1)
+    for _ in 0..6 { out.push_byte(0) }
+    out.push_u16_be(4) // R, G, B, A
+    out.push_u32_be(doc.height)
+    out.push_u32_be(doc.width)
+    out.push_u16_be(8)
+    out.push_u16_be(3) // RGB Color Mode
+
+    // 2. Color Mode Data (empty)
+    out.push_u32_be(0)
+    // 3. Image Resources (empty)
+    out.push_u32_be(0)
+
+    // 4. Layer & Mask Information Section
+    let layer_info = std.bytes.Bytes.new()
+    let surfaces: Vec<photo_raster.Surface> = []
+    for l in doc.layers {
+        let tmp = photo_doc.Document {
+            name: l.name.clone()
+            width: doc.width
+            height: doc.height
+            layers: [photo_doc.Layer { visible: true, opacity: 1.0, blend_mode: .Normal, ..l.clone() }]
+            selection: photo_raster.SelectionMask.empty(doc.width, doc.height)
+        }
+        surfaces.push(photo_compose.composite_document(tmp))
+    }
+    // Pre-encode all 4 channels (A=-1, R=0, G=1, B=2) using PackBits RLE per layer.
+    let encoded_chans: Vec<Vec<u8>> = []
+    for i in 0..surfaces.len() {
+        let s = surfaces[i]
+        let ids: [i16; 4] = [-1, 0, 1, 2]
+        for cid in ids {
+            let ch_bytes = std.bytes.Bytes.new()
+            ch_bytes.push_u16_be(1) // PackBits RLE
+            let rows_rle: Vec<Vec<u8>> = []
+            for y in 0..s.height {
+                let scan = Vec.with_capacity<u8>(s.width.to_u64())
+                for x in 0..s.width {
+                    let p = s.get(x, y)
+                    let v: u8 = if cid == -1 { p.a } else if cid == 0 { p.r } else if cid == 1 { p.g } else { p.b }
+                    scan.push(v)
+                }
+                rows_rle.push(encode_packbits_row(scan.view_of()))
+            }
+            for r in rows_rle { ch_bytes.push_u16_be(r.len().to_u16()) }
+            for r in rows_rle { ch_bytes.push_bytes(r.view_of()) }
+            encoded_chans.push(std.bytes.Bytes.into_vec(move ch_bytes))
+        }
+    }
+    layer_info.push_u16_be(doc.layers.len().to_u16())
+    for i in 0..doc.layers.len() {
+        let l = doc.layers[i]
+        // Bounds: top, left, bottom, right
+        layer_info.push_u32_be(0)
+        layer_info.push_u32_be(0)
+        layer_info.push_u32_be(doc.height)
+        layer_info.push_u32_be(doc.width)
+        layer_info.push_u16_be(4)
+        let ids: [i16; 4] = [-1, 0, 1, 2]
+        for c_idx in 0..4u64 {
+            let cid = ids[c_idx]
+            layer_info.push_u16_be(cid.to_u16())
+            layer_info.push_u32_be(encoded_chans[i * 4 + c_idx].len().to_u32())
+        }
+        layer_info.push_str("8BIM")
+        layer_info.push_str(l.blend_mode.psd_key())
+        layer_info.push_byte(photo_color.f32_to_u8(l.opacity))
+        layer_info.push_byte(if l.clipping_mask { 1u8 } else { 0u8 })
+        let flags: u8 = if l.visible { 0u8 } else { 2u8 }
+        layer_info.push_byte(flags)
+        layer_info.push_byte(0)
+        // Extra data: mask len (4) + blending ranges len (4) + Pascal name padded to 4 bytes
+        let name_len = std.num.min(l.name.len(), 255u64)
+        let padded_name = ((name_len + 1 + 3) / 4) * 4
+        let extra_len = 4 + 4 + padded_name
+        layer_info.push_u32_be(extra_len.to_u32())
+        layer_info.push_u32_be(0) // mask data
+        layer_info.push_u32_be(0) // blending ranges
+        layer_info.push_byte(name_len.to_u8())
+        for k in 0..name_len { layer_info.push_byte(l.name.byte(k)) }
+        for _ in (name_len + 1)..padded_name { layer_info.push_byte(0) }
+    }
+    for ch in encoded_chans { layer_info.push_bytes(ch.view_of()) }
+    if layer_info.len() % 2 == 1 { layer_info.push_byte(0) }
+    let li_vec = std.bytes.Bytes.into_vec(move layer_info)
+    let lm_total = 4 + li_vec.len() + 4
+    out.push_u32_be(lm_total.to_u32())
+    out.push_u32_be(li_vec.len().to_u32())
+    out.push_bytes(li_vec.view_of())
+    out.push_u32_be(0) // Global layer mask info
+
+    // 5. Merged Composite Image Data (Raw planar R, G, B, A)
+    let merged = photo_compose.composite_document(doc)
+    out.push_u16_be(0) // Raw compression
+    for ch in 0..4u32 {
+        for y in 0..merged.height {
+            for x in 0..merged.width {
+                let p = merged.get(x, y)
+                let v: u8 = if ch == 0 { p.r } else if ch == 1 { p.g } else if ch == 2 { p.b } else { p.a }
+                out.push_byte(v)
+            }
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decode a Photoshop `.psd` file (8-bit RGB/Grayscale) into a layered `Document`.
+pub fn decode_psd(bytes: [u8], name: str) -> photo_doc.Document fails { Error } {
+    if bytes.len() < 26 || bytes[0] != '8' || bytes[1] != 'B' || bytes[2] != 'P' || bytes[3] != 'S' {
+        fail Error { message: "Not a valid PSD file (missing 8BPS signature)" }
+    }
+    let version = read_u16_be(bytes, 4)
+    if version != 1 { fail Error { message: "Unsupported PSD version $version (only PSD v1 supported)" } }
+    let channels = read_u16_be(bytes, 12)
+    let height = read_u32_be(bytes, 14)
+    let width = read_u32_be(bytes, 18)
+    let depth = read_u16_be(bytes, 22)
+    let color_mode = read_u16_be(bytes, 24)
+    if depth != 8 { fail Error { message: "Only 8-bit PSD files are currently supported (got $depth-bit)" } }
+    if color_mode != 3 && color_mode != 1 { fail Error { message: "Only RGB and Grayscale PSD color modes are supported" } }
+
+    let pos: u64 = 26
+    // Skip Color Mode Data
+    if pos + 4 > bytes.len() { fail Error { message: "Truncated PSD color mode section" } }
+    let cm_len = read_u32_be(bytes, pos).to_u64()
+    pos += 4 + cm_len
+    // Skip Image Resources
+    if pos + 4 > bytes.len() { fail Error { message: "Truncated PSD image resources section" } }
+    let ir_len = read_u32_be(bytes, pos).to_u64()
+    pos += 4 + ir_len
+    // Layer & Mask Information
+    if pos + 4 > bytes.len() { fail Error { message: "Truncated PSD layer section" } }
+    let lm_len = read_u32_be(bytes, pos).to_u64()
+    pos += 4
+    let lm_end = std.num.min(pos + lm_len, bytes.len())
+    let doc = photo_doc.Document.new(name, width, height, .None)
+
+    if lm_len >= 6 && pos + 4 <= lm_end {
+        let li_len = read_u32_be(bytes, pos).to_u64()
+        let li_start = pos + 4
+        if li_len >= 2 && li_start + 2 <= lm_end {
+            let raw_cnt = read_i16_be(bytes, li_start)
+            let layer_count = (if raw_cnt < 0 { -raw_cnt } else { raw_cnt }).to_u64()
+            let cur = li_start + 2
+            let recs: Vec<PsdLayerRec> = []
+            for _ in 0..layer_count {
+                if cur + 18 > lm_end { break }
+                let top = read_i32_be(bytes, cur)
+                let left = read_i32_be(bytes, cur + 4)
+                let bottom = read_i32_be(bytes, cur + 8)
+                let right = read_i32_be(bytes, cur + 12)
+                let nch = read_u16_be(bytes, cur + 16).to_u64()
+                cur += 18
+                let ch_refs: Vec<PsdChanRef> = []
+                for _ in 0..nch {
+                    if cur + 6 > lm_end { break }
+                    let cid = read_i16_be(bytes, cur)
+                    let clen = read_u32_be(bytes, cur + 2).to_u64()
+                    ch_refs.push(PsdChanRef { id: cid, data_len: clen })
+                    cur += 6
+                }
+                if cur + 16 > lm_end { break }
+                let key_bytes = std.bytes.Bytes.with_capacity(4)
+                for k in 0..4u64 { key_bytes.push_byte(bytes[cur + 4 + k]) }
+                let blend = photo_color.parse_psd_blend(key_bytes.to_str() ?? "norm")
+                let opacity = bytes[cur + 8]
+                let flags = bytes[cur + 10]
+                let visible = (flags & 2u8) == 0
+                let extra_len = read_u32_be(bytes, cur + 12).to_u64()
+                cur += 16
+                let extra_end = std.num.min(cur + extra_len, lm_end)
+                let lname = "Layer"
+                if cur + 4 <= extra_end {
+                    let mlen = read_u32_be(bytes, cur).to_u64()
+                    cur += 4 + mlen
+                    if cur + 4 <= extra_end {
+                        let blen = read_u32_be(bytes, cur).to_u64()
+                        cur += 4 + blen
+                        if cur < extra_end {
+                            let nlen = bytes[cur].to_u64()
+                            cur += 1
+                            if cur + nlen <= extra_end && nlen > 0 {
+                                let nb = std.bytes.Bytes.with_capacity(nlen)
+                                for k in 0..nlen { nb.push_byte(bytes[cur + k]) }
+                                lname = nb.to_str() ?? "Layer"
+                            }
+                        }
+                    }
+                }
+                cur = extra_end
+                recs.push(PsdLayerRec { top, left, bottom, right, channels: ch_refs, blend, opacity, visible, name: lname })
+            }
+            // Read channel image data for each layer record.
+            for rec in recs {
+                let lw: u32 = if rec.right > rec.left { (rec.right - rec.left).to_u32() } else { 0 }
+                let lh: u32 = if rec.bottom > rec.top { (rec.bottom - rec.top).to_u32() } else { 0 }
+                let r_plane: Vec<u8> = []
+                let g_plane: Vec<u8> = []
+                let b_plane: Vec<u8> = []
+                let a_plane: Vec<u8> = []
+                for ch in rec.channels {
+                    let plane = decode_psd_channel_plane(bytes, cur, ch.data_len, lw, lh)
+                    if ch.id == 0 { r_plane = plane }
+                    else if ch.id == 1 { g_plane = plane }
+                    else if ch.id == 2 { b_plane = plane }
+                    else if ch.id == -1 { a_plane = plane }
+                    cur += ch.data_len
+                }
+                let surf = photo_raster.Surface.new(lw, lh)
+                let total = lw.to_u64() * lh.to_u64()
+                for idx in 0..total {
+                    let r: u8 = if idx < r_plane.len() { r_plane[idx] } else { 0 }
+                    let g: u8 = if idx < g_plane.len() { g_plane[idx] } else { r }
+                    let b: u8 = if idx < b_plane.len() { b_plane[idx] } else { r }
+                    let a: u8 = if idx < a_plane.len() { a_plane[idx] } else { 255 }
+                    let off = idx * 4
+                    surf.data[off] = r
+                    surf.data[off + 1] = g
+                    surf.data[off + 2] = b
+                    surf.data[off + 3] = a
+                }
+                let id = doc.alloc_id()
+                doc.layers.push(photo_doc.Layer {
+                    id
+                    name: rec.name.clone()
+                    kind: .Pixel { surface: move surf }
+                    visible: rec.visible
+                    opacity: photo_color.u8_to_f32(rec.opacity)
+                    blend_mode: rec.blend
+                    offset_x: rec.left
+                    offset_y: rec.top
+                })
+            }
+        }
+    }
+    pos = lm_end
+
+    // Fallback: if PSD had no layer records, decode Merged Image Data section.
+    if doc.layers.is_empty() && pos + 2 <= bytes.len() {
+        let comp = read_u16_be(bytes, pos)
+        let start = pos + 2
+        let plane_sz = width.to_u64() * height.to_u64()
+        let nch = std.num.min(channels.to_u64(), 4u64)
+        let planes: Vec<Vec<u8>> = []
+        if comp == 0 {
+            for c in 0..nch {
+                let p = Vec.with_capacity<u8>(plane_sz)
+                let base = start + c * plane_sz
+                for i in 0..plane_sz { p.push(if base + i < bytes.len() { bytes[base + i] } else { 255 }) }
+                planes.push(p)
+            }
+        } else if comp == 1 {
+            let counts_start = start
+            let data_cur = start + nch * height.to_u64() * 2
+            for c in 0..nch {
+                let p = Vec.with_capacity<u8>(plane_sz)
+                for row in 0..height.to_u64() {
+                    let rlen = read_u16_be(bytes, counts_start + (c * height.to_u64() + row) * 2).to_u64()
+                    let rend = std.num.min(data_cur + rlen, bytes.len())
+                    let (dec, _) = decode_packbits_row(bytes, data_cur, rend, width.to_u64())
+                    for b in dec { p.push(b) }
+                    data_cur = rend
+                }
+                planes.push(p)
+            }
+        }
+        if !planes.is_empty() {
+            let surf = photo_raster.Surface.new(width, height)
+            for idx in 0..plane_sz {
+                let r = planes[0][idx]
+                let g = if planes.len() > 1 { planes[1][idx] } else { r }
+                let b = if planes.len() > 2 { planes[2][idx] } else { r }
+                let a = if planes.len() > 3 { planes[3][idx] } else { 255 }
+                let off = idx * 4
+                surf.data[off] = r; surf.data[off + 1] = g; surf.data[off + 2] = b; surf.data[off + 3] = a
+            }
+            let _ = doc.add_pixel_layer("Background", move surf)
+        }
+    }
+    doc
+}

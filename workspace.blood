@@ -1,0 +1,23 @@
+Workspace {
+    toolchain: "0.0.28"
+    members: [
+        "app",
+        // Our own libraries: lib.own names them, and they are in Git here.
+        "lib/photo_color",
+        "lib/photo_raster",
+        "lib/photo_doc",
+        "lib/photo_compose",
+        "lib/photo_io",
+        "lib/photo_engine",
+        // Shared libraries: `make libs` mirrors them from ../blood_lib and ../poraui.
+        "lib/rpcbin",
+        "lib/command_line",
+        "lib/ui_debug_api",
+        "lib/ui_debug",
+        "lib/poraui_core",
+        "lib/poraui_theme",
+        "lib/poraui",
+        "lib/poraui_scene",
+        "lib/poraui_capture",
+    ]
+}

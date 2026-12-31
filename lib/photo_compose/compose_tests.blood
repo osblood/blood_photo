@@ -1,0 +1,53 @@
+namespace photo_compose
+
+test "compositor renders layered shapes, adjustments, masks, and styles" {
+    let doc = photo_doc.Document.new("Test", 32, 32, .Some(photo_color.Rgba8.rgb(40, 80, 160)))
+    let shape = photo_doc.VectorShape {
+        kind: .Ellipse { cx: 16.0, cy: 16.0, rx: 10.0, ry: 10.0 }
+        fill: .Some(.Solid { color: photo_color.Rgba8.rgb(240, 80, 40) })
+    }
+    let _ = doc.add_shape_layer("Circle", move shape)
+    let _ = doc.add_adjustment_layer("Invert", .Invert)
+    let out = composite_document(doc)
+    let corner = out.get(1, 1)
+    assert corner.r == 215 && corner.g == 175 && corner.b == 95
+    let center = out.get(16, 16)
+    assert center.r == 15 && center.g == 175 && center.b == 215
+}
+
+test "filters: gaussian blur, unsharp mask, pixelate, twirl, clouds" {
+    let s = photo_raster.Surface.filled(24, 24, photo_color.Rgba8.rgb(20, 20, 20))
+    for y in 8..16u32 {
+        for x in 8..16u32 { s.set(x, y, photo_color.Rgba8.rgb(240, 240, 240)) }
+    }
+    let blurred = filter_gaussian_blur(s, 2.0)
+    assert blurred.get(7, 12).r > 25 && blurred.get(7, 12).r < 230
+
+    let sharp = filter_unsharp_mask(blurred, 120.0, 1.5, 0)
+    assert sharp.width == 24 && sharp.height == 24
+
+    let pix = filter_pixelate(s, 4)
+    assert pix.get(8, 8) == pix.get(11, 11)
+
+    let tw = filter_twirl(s, 90.0)
+    assert tw.width == 24
+
+    let clouds = render_clouds(16, 16, photo_color.Rgba8.white(), photo_color.Rgba8.rgb(30, 60, 140), 8.0, 42)
+    assert clouds.get(0, 0).a == 255
+}
+
+test "brush stroke and flood fill" {
+    let s = photo_raster.Surface.filled(20, 20, photo_color.Rgba8.black())
+    let pts: Vec<photo_raster.PointF> = [
+        photo_raster.PointF { x: 4.0, y: 10.0 },
+        photo_raster.PointF { x: 16.0, y: 10.0 },
+    ]
+    let brush = BrushSpec { radius: 3.0, hardness: 1.0, color: photo_color.Rgba8.rgb(255, 0, 0) }
+    paint_stroke(mut s, pts.view_of(), brush, .None)
+    assert s.get(10, 10).r == 255 && s.get(10, 10).g == 0
+    assert s.get(0, 0).r == 0
+
+    flood_fill(mut s, 0, 0, photo_color.Rgba8.rgb(0, 255, 0), 5)
+    assert s.get(0, 0).g == 255
+    assert s.get(10, 10).r == 255
+}

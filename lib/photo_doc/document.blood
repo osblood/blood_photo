@@ -1,0 +1,314 @@
+/// Core layered photo Document, Layer tree, Masks, Guides, Grid, and Undo/Redo History.
+namespace photo_doc
+
+@derive(Copy, Eq, std.Json)
+pub enum ColorLabel {
+    None
+    Red
+    Orange
+    Yellow
+    Green
+    Blue
+    Violet
+    Gray
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum GuideAxis {
+    Horizontal
+    Vertical
+}
+
+@derive(Copy, std.Json)
+pub struct Guide {
+    pub axis: GuideAxis = .Horizontal
+    pub position: f32 = 0.0
+}
+
+/// Pixel mask attached to a layer (`0` = hidden, `255` = visible).
+pub struct LayerMask {
+    pub width: u32
+    pub height: u32
+    pub data: Vec<u8>
+    pub enabled: bool = true
+    pub inverted: bool = false
+}
+
+pub fn LayerMask.from_selection(sel: photo_raster.SelectionMask) -> LayerMask {
+    LayerMask { width: sel.width, height: sel.height, data: sel.data.clone(), enabled: true, inverted: false }
+}
+
+pub fn LayerMask.revealed(width: u32, height: u32) -> LayerMask {
+    LayerMask { width, height, data: Vec.filled<u8>(width.to_u64() * height.to_u64(), 255u8), enabled: true, inverted: false }
+}
+
+pub fn LayerMask.sample(m: LayerMask, x: u32, y: u32) -> u8 {
+    if !m.enabled { return 255 }
+    let raw: u8 = if x < m.width && y < m.height {
+        m.data[y.to_u64() * m.width.to_u64() + x.to_u64()]
+    } else { 0 }
+    if m.inverted { 255 - raw } else { raw }
+}
+
+/// Non-recursive layer content discriminator.
+pub enum LayerKind {
+    Pixel { surface: photo_raster.Surface }
+    Group
+    Adjustment { adjustment: Adjustment }
+    Fill { content: FillContent }
+    Shape { shape: VectorShape }
+    Text { data: TextLayerData }
+}
+
+pub fn LayerKind.type_name(k: LayerKind) -> str {
+    match k {
+        .Pixel { .. } => "pixel"
+        .Group => "group"
+        .Adjustment { .. } => "adjustment"
+        .Fill { .. } => "fill"
+        .Shape { .. } => "shape"
+        .Text { .. } => "text"
+    }
+}
+
+/// One node in the document's layer stack (bottom-to-top rendering order).
+pub struct Layer {
+    pub id: u64
+    pub name: str
+    pub kind: LayerKind
+    pub visible: bool = true
+    pub opacity: f32 = 1.0
+    pub fill_opacity: f32 = 1.0
+    pub blend_mode: photo_color.BlendMode = .Normal
+    pub clipping_mask: bool = false
+    pub locked: bool = false
+    pub label: ColorLabel = .None
+    pub offset_x: i32 = 0
+    pub offset_y: i32 = 0
+    pub mask: Option<LayerMask> = .None
+    pub styles: LayerStyles = LayerStyles {}
+    pub children: Vec<Layer> = []
+}
+
+/// Complete Blood Photo document.
+pub struct Document {
+    pub name: str = "Untitled"
+    pub width: u32
+    pub height: u32
+    pub dpi: f32 = 72.0
+    pub color_mode: photo_color.ColorMode = .Rgb
+    pub bit_depth: photo_color.BitDepth = .U8
+    pub layers: Vec<Layer> = []
+    pub selection: photo_raster.SelectionMask
+    pub guides: Vec<Guide> = []
+    pub grid_spacing: u32 = 32
+    pub next_layer_id: u64 = 1
+}
+
+/// One named snapshot in the Undo/Redo history stack.
+pub struct HistoryEntry {
+    pub label: str
+    pub snapshot: Document
+}
+
+/// Bounded Undo/Redo history manager (mirrors PhotoCraft's History panel).
+pub struct History {
+    pub entries: Vec<HistoryEntry> = []
+    pub cursor: u64 = 0
+    pub limit: u64 = 50
+}
+
+pub fn Document.new(name: str, width: u32, height: u32, background: Option<photo_color.Rgba8>) -> Document {
+    let doc = Document {
+        name: name.clone()
+        width
+        height
+        selection: photo_raster.SelectionMask.empty(width, height)
+    }
+    if background is .Some(bg) {
+        let surf = photo_raster.Surface.filled(width, height, bg)
+        let _ = doc.add_pixel_layer("Background", move surf)
+    }
+    doc
+}
+
+pub fn Document.from_surface(name: str, move surface: photo_raster.Surface) -> Document {
+    let w = surface.width
+    let h = surface.height
+    let doc = Document {
+        name: name.clone()
+        width: w
+        height: h
+        selection: photo_raster.SelectionMask.empty(w, h)
+    }
+    let _ = doc.add_pixel_layer("Background", move surface)
+    doc
+}
+
+pub fn Document.alloc_id(mut doc: Document) -> u64 {
+    let id = doc.next_layer_id
+    doc.next_layer_id += 1
+    id
+}
+
+pub fn Document.add_pixel_layer(mut doc: Document, name: str, move surface: photo_raster.Surface) -> u64 {
+    let id = doc.alloc_id()
+    doc.layers.push(Layer { id, name: name.clone(), kind: .Pixel { surface: move surface } })
+    id
+}
+
+pub fn Document.add_empty_pixel_layer(mut doc: Document, name: str) -> u64 {
+    let surf = photo_raster.Surface.new(doc.width, doc.height)
+    doc.add_pixel_layer(name, move surf)
+}
+
+pub fn Document.add_adjustment_layer(mut doc: Document, name: str, move adjustment: Adjustment) -> u64 {
+    let id = doc.alloc_id()
+    doc.layers.push(Layer { id, name: name.clone(), kind: .Adjustment { adjustment: move adjustment } })
+    id
+}
+
+pub fn Document.add_fill_layer(mut doc: Document, name: str, move content: FillContent) -> u64 {
+    let id = doc.alloc_id()
+    doc.layers.push(Layer { id, name: name.clone(), kind: .Fill { content: move content } })
+    id
+}
+
+pub fn Document.add_shape_layer(mut doc: Document, name: str, move shape: VectorShape) -> u64 {
+    let id = doc.alloc_id()
+    doc.layers.push(Layer { id, name: name.clone(), kind: .Shape { shape: move shape } })
+    id
+}
+
+pub fn Document.add_text_layer(mut doc: Document, name: str, move data: TextLayerData) -> u64 {
+    let id = doc.alloc_id()
+    doc.layers.push(Layer { id, name: name.clone(), kind: .Text { data: move data } })
+    id
+}
+
+pub fn Document.add_group_layer(mut doc: Document, name: str, move children: Vec<Layer>) -> u64 {
+    let id = doc.alloc_id()
+    doc.layers.push(Layer {
+        id
+        name: name.clone()
+        kind: .Group
+        blend_mode: .PassThrough
+        children: move children
+    })
+    id
+}
+
+/// Find top-level layer index by ID.
+pub fn Document.find_index(doc: Document, id: u64) -> Option<u64> {
+    for i in 0..doc.layers.len() {
+        if doc.layers[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Duplicate a top-level layer by index, inserting the copy immediately above it.
+pub fn Document.duplicate_layer(mut doc: Document, index: u64) -> Option<u64> {
+    if index >= doc.layers.len() { return .None }
+    let copy = doc.layers[index].clone()
+    let new_id = doc.alloc_id()
+    copy.id = new_id
+    copy.name = "${copy.name} copy"
+    let next: Vec<Layer> = []
+    for i in 0..doc.layers.len() {
+        next.push(doc.layers[i].clone())
+        if i == index { next.push(copy.clone()) }
+    }
+    doc.layers = next
+    .Some(new_id)
+}
+
+/// Remove a top-level layer by index.
+pub fn Document.remove_layer(mut doc: Document, index: u64) -> bool {
+    if index >= doc.layers.len() { return false }
+    let next: Vec<Layer> = []
+    for i in 0..doc.layers.len() {
+        if i != index { next.push(doc.layers[i].clone()) }
+    }
+    doc.layers = next
+    true
+}
+
+/// Move a top-level layer from `from_idx` to `to_idx`.
+pub fn Document.move_layer(mut doc: Document, from_idx: u64, to_idx: u64) -> bool {
+    let n = doc.layers.len()
+    if from_idx >= n || to_idx >= n || from_idx == to_idx { return false }
+    let item = doc.layers[from_idx].clone()
+    let without: Vec<Layer> = []
+    for i in 0..n {
+        if i != from_idx { without.push(doc.layers[i].clone()) }
+    }
+    let next: Vec<Layer> = []
+    for i in 0..without.len() {
+        if i == to_idx { next.push(item.clone()) }
+        next.push(without[i].clone())
+    }
+    if to_idx >= without.len() { next.push(item) }
+    doc.layers = next
+    true
+}
+
+/// Count all layers recursively including group children.
+pub fn count_layers_rec(layers: [Layer]) -> u64 {
+    let total: u64 = 0
+    for l in layers {
+        total += 1 + count_layers_rec(l.children.view_of())
+    }
+    total
+}
+
+pub fn Document.total_layer_count(doc: Document) -> u64 {
+    count_layers_rec(doc.layers.view_of())
+}
+
+// --- History stack ---
+
+pub fn History.new(label: str, initial: Document, limit: u64 = 50) -> History {
+    History {
+        entries: [HistoryEntry { label: label.clone(), snapshot: initial.clone() }]
+        cursor: 0
+        limit: std.num.max(limit, 2u64)
+    }
+}
+
+pub fn History.push(mut h: History, label: str, doc: Document) {
+    // Discard redo tail past cursor.
+    let kept: Vec<HistoryEntry> = []
+    let end = std.num.min(h.cursor + 1, h.entries.len())
+    for i in 0..end { kept.push(h.entries[i].clone()) }
+    kept.push(HistoryEntry { label: label.clone(), snapshot: doc.clone() })
+    if kept.len() > h.limit {
+        let trimmed: Vec<HistoryEntry> = []
+        let start = kept.len() - h.limit
+        for i in start..kept.len() { trimmed.push(kept[i].clone()) }
+        h.entries = trimmed
+    } else {
+        h.entries = kept
+    }
+    h.cursor = h.entries.len() - 1
+}
+
+pub fn History.can_undo(h: History) -> bool { h.cursor > 0 }
+pub fn History.can_redo(h: History) -> bool { h.cursor + 1 < h.entries.len() }
+
+pub fn History.undo(mut h: History) -> Option<Document> {
+    if !h.can_undo() { return .None }
+    h.cursor -= 1
+    .Some(h.entries[h.cursor].snapshot.clone())
+}
+
+pub fn History.redo(mut h: History) -> Option<Document> {
+    if !h.can_redo() { return .None }
+    h.cursor += 1
+    .Some(h.entries[h.cursor].snapshot.clone())
+}
+
+pub fn History.labels(h: History) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in h.entries { out.push(e.label.clone()) }
+    out
+}

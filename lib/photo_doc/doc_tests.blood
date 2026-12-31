@@ -1,0 +1,44 @@
+namespace photo_doc
+
+test "document layers, duplication, reorder, and history undo/redo" {
+    let doc = Document.new("Poster", 64, 48, .Some(photo_color.Rgba8.white()))
+    assert doc.layers.len() == 1
+    let hist = History.new("New Document", doc, 10)
+
+    let adj_id = doc.add_adjustment_layer("Warmth", .Vibrance { vibrance: 35.0, temperature: 15.0 })
+    assert doc.find_index(adj_id) == .Some(1)
+    hist.push("Add Vibrance", doc)
+
+    let .Some(dup_id) = doc.duplicate_layer(1) else { assert false }
+    assert doc.layers.len() == 3
+    assert doc.find_index(dup_id) == .Some(2)
+    hist.push("Duplicate Layer", doc)
+
+    assert doc.move_layer(2, 0)
+    assert doc.layers[0].id == dup_id
+    assert hist.can_undo()
+
+    let .Some(prev) = hist.undo() else { assert false }
+    assert prev.layers.len() == 2
+    let .Some(orig) = hist.undo() else { assert false }
+    assert orig.layers.len() == 1
+    assert !hist.can_undo()
+    let .Some(redone) = hist.redo() else { assert false }
+    assert redone.layers.len() == 2
+}
+
+test "gradient stop sampling and layer styles" {
+    let stops: Vec<GradientStop> = [
+        GradientStop { position: 0.0, color: photo_color.Rgba8.rgb(0, 0, 0) },
+        GradientStop { position: 1.0, color: photo_color.Rgba8.rgb(200, 100, 50) },
+    ]
+    let mid = sample_gradient_stops(stops.view_of(), 0.5, false)
+    assert mid.r >= 99 && mid.r <= 101 && mid.g >= 49 && mid.g <= 51
+    let rev = sample_gradient_stops(stops.view_of(), 0.0, true)
+    assert rev.r == 200
+
+    let st = LayerStyles {}
+    assert !st.has_any_active()
+    st.drop_shadow.enabled = true
+    assert st.has_any_active()
+}

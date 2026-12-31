@@ -1,0 +1,241 @@
+/// Native `.bphoto` layered document container: ZIP archive with `manifest.json`, PNG layer images,
+/// PNG mask images, and a `composite.png` preview. Losslessly preserves all adjustments, styles, shapes, and masks.
+namespace photo_io
+
+@derive(std.Json)
+priv struct BphotoLayerMeta {
+    id: u64
+    name: str
+    kind_type: str
+    visible: bool
+    opacity: f32
+    fill_opacity: f32
+    blend_mode: photo_color.BlendMode
+    clipping_mask: bool
+    locked: bool
+    label: photo_doc.ColorLabel
+    offset_x: i32
+    offset_y: i32
+    styles: photo_doc.LayerStyles
+    pixel_path: Option<str> = .None
+    mask_path: Option<str> = .None
+    mask_enabled: bool = true
+    mask_inverted: bool = false
+    adjustment: Option<photo_doc.Adjustment> = .None
+    fill: Option<photo_doc.FillContent> = .None
+    shape: Option<photo_doc.VectorShape> = .None
+    text: Option<photo_doc.TextLayerData> = .None
+    parent_index: Option<u64> = .None
+}
+
+@derive(std.Json)
+priv struct BphotoManifest {
+    format_version: u32 = 1
+    name: str
+    width: u32
+    height: u32
+    dpi: f32
+    color_mode: photo_color.ColorMode
+    bit_depth: photo_color.BitDepth
+    guides: Vec<photo_doc.Guide> = []
+    grid_spacing: u32 = 32
+    next_layer_id: u64 = 1
+    layers: Vec<BphotoLayerMeta> = []
+}
+
+priv fn pack_mask_png(mask: photo_doc.LayerMask) -> Vec<u8> fails { Error } {
+    let s = photo_raster.Surface.new(mask.width, mask.height)
+    for y in 0..mask.height {
+        for x in 0..mask.width {
+            let v = mask.data[y.to_u64() * mask.width.to_u64() + x.to_u64()]
+            s.set(x, y, photo_color.Rgba8 { r: v, g: v, b: v, a: 255 })
+        }
+    }
+    encode_surface(s, .Png, 100)?
+}
+
+priv fn unpack_mask_png(bytes: [u8], enabled: bool, inverted: bool) -> photo_doc.LayerMask fails { Error } {
+    let s = decode_surface(bytes, .Some(.Png))?
+    let data = Vec.filled<u8>(s.width.to_u64() * s.height.to_u64(), 255u8)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            data[y.to_u64() * s.width.to_u64() + x.to_u64()] = s.get(x, y).r
+        }
+    }
+    photo_doc.LayerMask { width: s.width, height: s.height, data, enabled, inverted }
+}
+
+priv fn collect_bphoto_layers(
+    layers: [photo_doc.Layer],
+    parent_index: Option<u64>,
+    mut metas: Vec<BphotoLayerMeta>,
+    mut archive: zip.Archive,
+) fails { Error } {
+    for l in layers {
+        let my_idx = metas.len()
+        let pixel_path: Option<str> = .None
+        let adjustment: Option<photo_doc.Adjustment> = .None
+        let fill: Option<photo_doc.FillContent> = .None
+        let shape: Option<photo_doc.VectorShape> = .None
+        let text: Option<photo_doc.TextLayerData> = .None
+        match l.kind {
+            .Pixel { surface } => {
+                let p = "layers/layer_${l.id}.png"
+                let png = encode_surface(surface, .Png, 100)?
+                archive.put(p, png.view_of(), .Stored) catch { _ => fail Error { message: "ZIP write failed for $p" } }
+                pixel_path = .Some(p)
+            }
+            .Adjustment { adjustment: a } => adjustment = .Some(a.clone())
+            .Fill { content } => fill = .Some(content.clone())
+            .Shape { shape: sh } => shape = .Some(sh.clone())
+            .Text { data } => text = .Some(data.clone())
+            .Group => ()
+        }
+        let mask_path: Option<str> = .None
+        let mask_enabled = true
+        let mask_inverted = false
+        if l.mask is .Some(m) {
+            let mp = "masks/mask_${l.id}.png"
+            let mpng = pack_mask_png(m)?
+            archive.put(mp, mpng.view_of(), .Stored) catch { _ => fail Error { message: "ZIP write failed for $mp" } }
+            mask_path = .Some(mp)
+            mask_enabled = m.enabled
+            mask_inverted = m.inverted
+        }
+        metas.push(BphotoLayerMeta {
+            id: l.id
+            name: l.name.clone()
+            kind_type: l.kind.type_name()
+            visible: l.visible
+            opacity: l.opacity
+            fill_opacity: l.fill_opacity
+            blend_mode: l.blend_mode
+            clipping_mask: l.clipping_mask
+            locked: l.locked
+            label: l.label
+            offset_x: l.offset_x
+            offset_y: l.offset_y
+            styles: l.styles.clone()
+            pixel_path
+            mask_path
+            mask_enabled
+            mask_inverted
+            adjustment
+            fill
+            shape
+            text
+            parent_index
+        })
+        if !l.children.is_empty() {
+            collect_bphoto_layers(l.children.view_of(), .Some(my_idx), mut metas, mut archive)?
+        }
+    }
+}
+
+/// Encode a `Document` into a `.bphoto` ZIP archive.
+pub fn encode_bphoto(doc: photo_doc.Document) -> Vec<u8> fails { Error } {
+    let archive = zip.Archive.new()
+    let metas: Vec<BphotoLayerMeta> = []
+    collect_bphoto_layers(doc.layers.view_of(), .None, mut metas, mut archive)?
+    let merged = photo_compose.composite_document(doc)
+    let preview = encode_surface(merged, .Png, 100)?
+    archive.put("composite.png", preview.view_of(), .Stored) catch { _ => fail Error { message: "ZIP write failed for composite.png" } }
+    let manifest = BphotoManifest {
+        name: doc.name.clone()
+        width: doc.width
+        height: doc.height
+        dpi: doc.dpi
+        color_mode: doc.color_mode
+        bit_depth: doc.bit_depth
+        guides: doc.guides.clone()
+        grid_spacing: doc.grid_spacing
+        next_layer_id: doc.next_layer_id
+        layers: metas
+    }
+    let json = std.json.encode(manifest)
+    let jbytes = std.bytes.of_str(json)
+    archive.put("manifest.json", jbytes.view_of(), .Deflated) catch { _ => fail Error { message: "ZIP write failed for manifest.json" } }
+    archive.to_bytes()
+}
+
+/// Decode a `.bphoto` ZIP archive back into a full non-destructive `Document`.
+pub fn decode_bphoto(bytes: [u8]) -> photo_doc.Document fails { Error } {
+    let archive = zip.Archive.from_bytes(bytes) catch { _ => fail Error { message: "Invalid .bphoto ZIP archive" } }
+    let raw = archive.bytes("manifest.json", zip.Options.default()) catch { _ => fail Error { message: "Missing manifest.json in .bphoto" } }
+    let text = std.text.from_utf8(raw) catch { _ => fail Error { message: "Invalid UTF-8 in manifest.json" } }
+    let manifest = std.json.decode<BphotoManifest>(text) catch { _ => fail Error { message: "Malformed manifest.json in .bphoto" } }
+    let built: Vec<photo_doc.Layer> = []
+    for m in manifest.layers {
+        let kind: photo_doc.LayerKind = match m.kind_type {
+            "pixel" => {
+                let surf = if m.pixel_path is .Some(p) {
+                    let pbytes = archive.bytes(p, zip.Options.default()) catch { _ => fail Error { message: "Missing layer data $p" } }
+                    decode_surface(pbytes.view_of(), .Some(.Png))?
+                } else { photo_raster.Surface.new(manifest.width, manifest.height) }
+                .Pixel { surface: move surf }
+            }
+            "adjustment" => .Adjustment { adjustment: m.adjustment.clone() ?? .Invert }
+            "fill" => .Fill { content: m.fill.clone() ?? .Solid { color: photo_color.Rgba8.white() } }
+            "shape" => .Shape {
+                shape: m.shape.clone() ?? photo_doc.VectorShape {
+                    kind: .Rect { x: 0.0, y: 0.0, w: 32.0, h: 32.0 }
+                }
+            }
+            "text" => .Text { data: m.text.clone() ?? photo_doc.TextLayerData {} }
+            "group" => .Group
+            _ => .Pixel { surface: photo_raster.Surface.new(manifest.width, manifest.height) }
+        }
+        let mask: Option<photo_doc.LayerMask> = if m.mask_path is .Some(mp) {
+            let mbytes = archive.bytes(mp, zip.Options.default()) catch { _ => fail Error { message: "Missing mask data $mp" } }
+            .Some(unpack_mask_png(mbytes.view_of(), m.mask_enabled, m.mask_inverted)?)
+        } else { .None }
+        built.push(photo_doc.Layer {
+            id: m.id
+            name: m.name.clone()
+            kind: move kind
+            visible: m.visible
+            opacity: m.opacity
+            fill_opacity: m.fill_opacity
+            blend_mode: m.blend_mode
+            clipping_mask: m.clipping_mask
+            locked: m.locked
+            label: m.label
+            offset_x: m.offset_x
+            offset_y: m.offset_y
+            mask
+            styles: m.styles.clone()
+        })
+    }
+    // Reconstruct hierarchy bottom-up (children attached to parent groups).
+    let root_layers: Vec<photo_doc.Layer> = []
+    let n = manifest.layers.len()
+    let i = n
+    while i > 0 {
+        i -= 1
+        if manifest.layers[i].parent_index is .Some(pidx) && pidx < i {
+            let child = built[i].clone()
+            // Prepend to preserve order since we walk backwards.
+            let next_children: Vec<photo_doc.Layer> = [child]
+            for existing in built[pidx].children { next_children.push(existing.clone()) }
+            built[pidx].children = next_children
+        }
+    }
+    for j in 0..n {
+        if manifest.layers[j].parent_index.is_none() {
+            root_layers.push(built[j].clone())
+        }
+    }
+    photo_doc.Document {
+        name: manifest.name
+        width: manifest.width
+        height: manifest.height
+        dpi: manifest.dpi
+        color_mode: manifest.color_mode
+        bit_depth: manifest.bit_depth
+        layers: root_layers
+        selection: photo_raster.SelectionMask.empty(manifest.width, manifest.height)
+        guides: manifest.guides
+        grid_spacing: manifest.grid_spacing
+        next_layer_id: manifest.next_layer_id
+    }
+}

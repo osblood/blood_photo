@@ -1,0 +1,56 @@
+# Blood build outputs & local store
+target/
+.blood/
+.blood-db/
+*.o
+*.a
+*.so
+*.dylib
+*.dSYM/
+
+# Lab
+.hero/
+.lab-build.lock
+
+# Data and logs
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.log
+*.sock
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Built books
+/docs/**/*.pdf
+/docs/**/*-ebook.html
+
+# Snapshots
+/snaps/
+
+# Python
+__pycache__/
+*.pyc
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Shared libraries mirrored from ../blood_lib and ../poraui by `make libs`.
+/lib/*
+# Repo-owned libraries listed in lib.own are tracked in Git.
+!/lib/photo_color/
+!/lib/photo_raster/
+!/lib/photo_doc/
+!/lib/photo_compose/
+!/lib/photo_io/
+!/lib/photo_engine/

@@ -1,0 +1,339 @@
+/// Color types, conversions (sRGB, linear, HSV, HSL, CIE Lab, CMYK), and hex parsing/formatting.
+namespace photo_color
+
+/// 8-bit sRGB color with straight alpha.
+@derive(Copy, Eq, std.Json)
+pub struct Rgba8 {
+    pub r: u8 = 0
+    pub g: u8 = 0
+    pub b: u8 = 0
+    pub a: u8 = 255
+}
+
+/// 32-bit floating-point RGBA color in 0.0..=1.0 range (straight alpha).
+@derive(Copy, std.Json)
+pub struct RgbaF {
+    pub r: f32 = 0.0
+    pub g: f32 = 0.0
+    pub b: f32 = 0.0
+    pub a: f32 = 1.0
+}
+
+/// Hue (0..360), Saturation (0..1), Value (0..1).
+@derive(Copy)
+pub struct Hsv {
+    pub h: f32 = 0.0
+    pub s: f32 = 0.0
+    pub v: f32 = 0.0
+}
+
+/// Hue (0..360), Saturation (0..1), Lightness (0..1).
+@derive(Copy)
+pub struct Hsl {
+    pub h: f32 = 0.0
+    pub s: f32 = 0.0
+    pub l: f32 = 0.0
+}
+
+/// CIE Lab (D65): L in 0..100, a/b around -128..127.
+@derive(Copy)
+pub struct Lab {
+    pub l: f32 = 0.0
+    pub a: f32 = 0.0
+    pub b: f32 = 0.0
+}
+
+/// Device CMYK in 0..1.
+@derive(Copy)
+pub struct Cmyk {
+    pub c: f32 = 0.0
+    pub m: f32 = 0.0
+    pub y: f32 = 0.0
+    pub k: f32 = 0.0
+}
+
+/// Document color mode (mirrors PhotoCraft's ColorMode).
+@derive(Copy, Eq, std.Json)
+pub enum ColorMode {
+    Rgb
+    Grayscale
+    Cmyk
+    Lab
+}
+
+/// Bit depth per channel (mirrors PhotoCraft's SampleType).
+@derive(Copy, Eq, std.Json)
+pub enum BitDepth {
+    U8
+    U16
+    F32
+}
+
+pub fn clamp01(x: f32) -> f32 {
+    if x < 0.0 { return 0.0 }
+    if x > 1.0 { return 1.0 }
+    x
+}
+
+pub fn u8_to_f32(v: u8) -> f32 { v.to_f32() / 255.0 }
+
+pub fn f32_to_u8(v: f32) -> u8 {
+    let c = clamp01(v) * 255.0 + 0.5
+    if c >= 255.0 { return 255 }
+    if c <= 0.0 { return 0 }
+    c.to_u8()
+}
+
+pub fn Rgba8.rgb(r: u8, g: u8, b: u8) -> Rgba8 { Rgba8 { r, g, b, a: 255 } }
+pub fn Rgba8.rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba8 { Rgba8 { r, g, b, a } }
+pub fn Rgba8.clear() -> Rgba8 { Rgba8 { r: 0, g: 0, b: 0, a: 0 } }
+pub fn Rgba8.black() -> Rgba8 { Rgba8 { r: 0, g: 0, b: 0, a: 255 } }
+pub fn Rgba8.white() -> Rgba8 { Rgba8 { r: 255, g: 255, b: 255, a: 255 } }
+
+pub fn Rgba8.to_f32(c: Rgba8) -> RgbaF {
+    RgbaF { r: u8_to_f32(c.r), g: u8_to_f32(c.g), b: u8_to_f32(c.b), a: u8_to_f32(c.a) }
+}
+
+pub fn RgbaF.to_u8(c: RgbaF) -> Rgba8 {
+    Rgba8 { r: f32_to_u8(c.r), g: f32_to_u8(c.g), b: f32_to_u8(c.b), a: f32_to_u8(c.a) }
+}
+
+pub fn RgbaF.new(r: f32, g: f32, b: f32, a: f32) -> RgbaF { RgbaF { r, g, b, a } }
+
+/// Rec.601 luma matching Photoshop/PDF Luminosity blend math.
+pub fn luma_601(r: f32, g: f32, b: f32) -> f32 { 0.30 * r + 0.59 * g + 0.11 * b }
+
+/// Rec.709 perceptual luma.
+pub fn luma_709(r: f32, g: f32, b: f32) -> f32 { 0.2126 * r + 0.7152 * g + 0.0722 * b }
+
+/// sRGB transfer to linear light.
+pub fn srgb_to_linear(v: f32) -> f32 {
+    let c = clamp01(v)
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+/// Linear light to sRGB transfer.
+pub fn linear_to_srgb(v: f32) -> f32 {
+    let c = clamp01(v)
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }
+}
+
+/// Linear interpolation between two RGBA8 colors.
+pub fn lerp_rgba8(a: Rgba8, b: Rgba8, t: f32) -> Rgba8 {
+    let u = clamp01(t)
+    let inv = 1.0 - u
+    Rgba8 {
+        r: f32_to_u8(u8_to_f32(a.r) * inv + u8_to_f32(b.r) * u)
+        g: f32_to_u8(u8_to_f32(a.g) * inv + u8_to_f32(b.g) * u)
+        b: f32_to_u8(u8_to_f32(a.b) * inv + u8_to_f32(b.b) * u)
+        a: f32_to_u8(u8_to_f32(a.a) * inv + u8_to_f32(b.a) * u)
+    }
+}
+
+/// Convert RGB (0..1) to HSV (h in 0..360).
+pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> Hsv {
+    let mx = std.f32.max(r, std.f32.max(g, b))
+    let mn = std.f32.min(r, std.f32.min(g, b))
+    let d = mx - mn
+    let s = if mx <= 0.000001 { 0.0 } else { d / mx }
+    let h: f32 = if d <= 0.000001 {
+        0.0
+    } else if mx == r {
+        60.0 * std.f32.rem_euclid((g - b) / d, 6.0)
+    } else if mx == g {
+        60.0 * (((b - r) / d) + 2.0)
+    } else {
+        60.0 * (((r - g) / d) + 4.0)
+    }
+    Hsv { h, s, v: mx }
+}
+
+/// Convert HSV (h in 0..360) to RGB (0..1).
+pub fn hsv_to_rgb(hsv: Hsv) -> (f32, f32, f32) {
+    let h = std.f32.rem_euclid(hsv.h, 360.0)
+    let s = clamp01(hsv.s)
+    let v = clamp01(hsv.v)
+    let c = v * s
+    let x = c * (1.0 - (std.f32.rem_euclid(h / 60.0, 2.0) - 1.0).abs())
+    let m = v - c
+    let (r1, g1, b1): (f32, f32, f32) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    }
+    (r1 + m, g1 + m, b1 + m)
+}
+
+/// Convert RGB (0..1) to HSL (h in 0..360).
+pub fn rgb_to_hsl(r: f32, g: f32, b: f32) -> Hsl {
+    let mx = std.f32.max(r, std.f32.max(g, b))
+    let mn = std.f32.min(r, std.f32.min(g, b))
+    let l = (mx + mn) * 0.5
+    let d = mx - mn
+    if d <= 0.000001 {
+        return Hsl { h: 0.0, s: 0.0, l }
+    }
+    let s = if l > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) }
+    let h: f32 = if mx == r {
+        60.0 * std.f32.rem_euclid((g - b) / d, 6.0)
+    } else if mx == g {
+        60.0 * (((b - r) / d) + 2.0)
+    } else {
+        60.0 * (((r - g) / d) + 4.0)
+    }
+    Hsl { h, s, l }
+}
+
+priv fn hue_to_channel(p: f32, q: f32, t_in: f32) -> f32 {
+    let t = std.f32.rem_euclid(t_in, 1.0)
+    if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
+    if t < 0.5 { return q }
+    if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+    p
+}
+
+/// Convert HSL (h in 0..360) to RGB (0..1).
+pub fn hsl_to_rgb(hsl: Hsl) -> (f32, f32, f32) {
+    let s = clamp01(hsl.s)
+    let l = clamp01(hsl.l)
+    if s <= 0.000001 { return (l, l, l) }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s }
+    let p = 2.0 * l - q
+    let hn = std.f32.rem_euclid(hsl.h, 360.0) / 360.0
+    (
+        hue_to_channel(p, q, hn + 1.0 / 3.0),
+        hue_to_channel(p, q, hn),
+        hue_to_channel(p, q, hn - 1.0 / 3.0),
+    )
+}
+
+/// Convert sRGB (0..1) to naive device CMYK (0..1).
+pub fn rgb_to_cmyk(r: f32, g: f32, b: f32) -> Cmyk {
+    let k = 1.0 - std.f32.max(r, std.f32.max(g, b))
+    if k >= 0.999999 { return Cmyk { c: 0.0, m: 0.0, y: 0.0, k: 1.0 } }
+    let inv = 1.0 / (1.0 - k)
+    Cmyk {
+        c: clamp01((1.0 - r - k) * inv)
+        m: clamp01((1.0 - g - k) * inv)
+        y: clamp01((1.0 - b - k) * inv)
+        k: clamp01(k)
+    }
+}
+
+/// Convert device CMYK (0..1) to sRGB (0..1).
+pub fn cmyk_to_rgb(cmyk: Cmyk) -> (f32, f32, f32) {
+    let ik = 1.0 - clamp01(cmyk.k)
+    (
+        clamp01((1.0 - clamp01(cmyk.c)) * ik),
+        clamp01((1.0 - clamp01(cmyk.m)) * ik),
+        clamp01((1.0 - clamp01(cmyk.y)) * ik),
+    )
+}
+
+priv fn lab_f(t: f32) -> f32 {
+    if t > 0.008856452 { std.f32.cbrt(t) } else { 7.787037 * t + 16.0 / 116.0 }
+}
+
+priv fn lab_f_inv(t: f32) -> f32 {
+    if t > 0.20689655 { t * t * t } else { (t - 16.0 / 116.0) / 7.787037 }
+}
+
+/// Convert sRGB (0..1) to CIE Lab (D65).
+pub fn rgb_to_lab(r: f32, g: f32, b: f32) -> Lab {
+    let lr = srgb_to_linear(r)
+    let lg = srgb_to_linear(g)
+    let lb = srgb_to_linear(b)
+    let x = (0.4124564 * lr + 0.3575761 * lg + 0.1804375 * lb) / 0.95047
+    let y = (0.2126729 * lr + 0.7151522 * lg + 0.0721750 * lb) / 1.00000
+    let z = (0.0193339 * lr + 0.1191920 * lg + 0.9503041 * lb) / 1.08883
+    let fx = lab_f(x)
+    let fy = lab_f(y)
+    let fz = lab_f(z)
+    Lab { l: 116.0 * fy - 16.0, a: 500.0 * (fx - fy), b: 200.0 * (fy - fz) }
+}
+
+/// Convert CIE Lab (D65) to sRGB (0..1).
+pub fn lab_to_rgb(lab: Lab) -> (f32, f32, f32) {
+    let fy = (lab.l + 16.0) / 116.0
+    let fx = lab.a / 500.0 + fy
+    let fz = fy - lab.b / 200.0
+    let x = lab_f_inv(fx) * 0.95047
+    let y = lab_f_inv(fy) * 1.00000
+    let z = lab_f_inv(fz) * 1.08883
+    let lr = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z
+    let lg = -0.9692660 * x + 1.8760108 * y + 0.0415560 * z
+    let lb = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z
+    (linear_to_srgb(lr), linear_to_srgb(lg), linear_to_srgb(lb))
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+priv fn hex_byte(hi: u8, lo: u8) -> Option<u8> {
+    let .Some(a) = hex_nibble(hi) else { return .None }
+    let .Some(b) = hex_nibble(lo) else { return .None }
+    .Some(a * 16 + b)
+}
+
+/// Parse `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA` (leading `#` optional).
+pub fn parse_hex(text: str) -> Option<Rgba8> {
+    let s = text.trim()
+    let raw = if s.starts_with("#") { s[1..s.len()].clone() } else { s.clone() }
+    if raw.len() == 6 {
+        let .Some(r) = hex_byte(raw.byte(0), raw.byte(1)) else { return .None }
+        let .Some(g) = hex_byte(raw.byte(2), raw.byte(3)) else { return .None }
+        let .Some(b) = hex_byte(raw.byte(4), raw.byte(5)) else { return .None }
+        return .Some(Rgba8 { r, g, b, a: 255 })
+    }
+    if raw.len() == 8 {
+        let .Some(r) = hex_byte(raw.byte(0), raw.byte(1)) else { return .None }
+        let .Some(g) = hex_byte(raw.byte(2), raw.byte(3)) else { return .None }
+        let .Some(b) = hex_byte(raw.byte(4), raw.byte(5)) else { return .None }
+        let .Some(a) = hex_byte(raw.byte(6), raw.byte(7)) else { return .None }
+        return .Some(Rgba8 { r, g, b, a })
+    }
+    if raw.len() == 3 || raw.len() == 4 {
+        let .Some(rn) = hex_nibble(raw.byte(0)) else { return .None }
+        let .Some(gn) = hex_nibble(raw.byte(1)) else { return .None }
+        let .Some(bn) = hex_nibble(raw.byte(2)) else { return .None }
+        let a: u8 = if raw.len() == 4 {
+            let .Some(an) = hex_nibble(raw.byte(3)) else { return .None }
+            an * 17
+        } else { 255 }
+        return .Some(Rgba8 { r: rn * 17, g: gn * 17, b: bn * 17, a })
+    }
+    .None
+}
+
+priv fn hex_digit(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { 'a' + (v - 10) }
+}
+
+/// Format an RGBA8 color as `#rrggbb` (or `#rrggbbaa` when alpha < 255).
+pub fn Rgba8.to_hex(c: Rgba8) -> str {
+    let out = std.bytes.Bytes.with_capacity(9)
+    out.push_byte('#')
+    out.push_byte(hex_digit(c.r / 16))
+    out.push_byte(hex_digit(c.r % 16))
+    out.push_byte(hex_digit(c.g / 16))
+    out.push_byte(hex_digit(c.g % 16))
+    out.push_byte(hex_digit(c.b / 16))
+    out.push_byte(hex_digit(c.b % 16))
+    if c.a < 255 {
+        out.push_byte(hex_digit(c.a / 16))
+        out.push_byte(hex_digit(c.a % 16))
+    }
+    out.to_str() ?? "#000000"
+}

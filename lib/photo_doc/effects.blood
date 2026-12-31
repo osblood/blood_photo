@@ -1,0 +1,93 @@
+/// Non-destructive layer styles (effects): Drop Shadow, Inner Shadow, Outer/Inner Glow, Stroke, Color Overlay, Bevel & Emboss.
+namespace photo_doc
+
+@derive(Copy, Eq, std.Json)
+pub enum StrokePosition {
+    Outside
+    Inside
+    Center
+}
+
+@derive(Copy, std.Json)
+pub struct DropShadowEffect {
+    pub enabled: bool = false
+    pub color: photo_color.Rgba8 = photo_color.Rgba8 { r: 0, g: 0, b: 0, a: 255 }
+    pub blend_mode: photo_color.BlendMode = .Multiply
+    pub opacity: f32 = 0.65
+    pub angle_deg: f32 = 120.0
+    pub distance: f32 = 8.0
+    pub blur_radius: f32 = 10.0
+}
+
+@derive(Copy, std.Json)
+pub struct InnerShadowEffect {
+    pub enabled: bool = false
+    pub color: photo_color.Rgba8 = photo_color.Rgba8 { r: 0, g: 0, b: 0, a: 255 }
+    pub blend_mode: photo_color.BlendMode = .Multiply
+    pub opacity: f32 = 0.55
+    pub angle_deg: f32 = 120.0
+    pub distance: f32 = 5.0
+    pub blur_radius: f32 = 6.0
+}
+
+@derive(Copy, std.Json)
+pub struct GlowEffect {
+    pub enabled: bool = false
+    pub color: photo_color.Rgba8 = photo_color.Rgba8 { r: 255, g: 240, b: 170, a: 255 }
+    pub blend_mode: photo_color.BlendMode = .Screen
+    pub opacity: f32 = 0.75
+    pub blur_radius: f32 = 12.0
+}
+
+@derive(Copy, std.Json)
+pub struct StrokeEffect {
+    pub enabled: bool = false
+    pub color: photo_color.Rgba8 = photo_color.Rgba8 { r: 255, g: 255, b: 255, a: 255 }
+    pub position: StrokePosition = .Outside
+    pub size: f32 = 2.0
+    pub opacity: f32 = 1.0
+    pub blend_mode: photo_color.BlendMode = .Normal
+}
+
+@derive(Copy, std.Json)
+pub struct ColorOverlayEffect {
+    pub enabled: bool = false
+    pub color: photo_color.Rgba8 = photo_color.Rgba8 { r: 50, g: 130, b: 246, a: 255 }
+    pub opacity: f32 = 1.0
+    pub blend_mode: photo_color.BlendMode = .Normal
+}
+
+@derive(Copy, std.Json)
+pub struct BevelEffect {
+    pub enabled: bool = false
+    pub depth: f32 = 3.0
+    pub angle_deg: f32 = 120.0
+    pub highlight_color: photo_color.Rgba8 = photo_color.Rgba8 { r: 255, g: 255, b: 255, a: 255 }
+    pub highlight_opacity: f32 = 0.65
+    pub shadow_color: photo_color.Rgba8 = photo_color.Rgba8 { r: 0, g: 0, b: 0, a: 255 }
+    pub shadow_opacity: f32 = 0.65
+}
+
+/// Complete set of live layer styles attached to a layer.
+@derive(std.Json)
+pub struct LayerStyles {
+    pub enabled: bool = true
+    pub drop_shadow: DropShadowEffect = DropShadowEffect {}
+    pub inner_shadow: InnerShadowEffect = InnerShadowEffect {}
+    pub outer_glow: GlowEffect = GlowEffect {}
+    pub inner_glow: GlowEffect = GlowEffect {}
+    pub stroke: StrokeEffect = StrokeEffect {}
+    pub color_overlay: ColorOverlayEffect = ColorOverlayEffect {}
+    pub bevel: BevelEffect = BevelEffect {}
+}
+
+pub fn LayerStyles.has_any_active(s: LayerStyles) -> bool {
+    if !s.enabled { return false }
+    s.drop_shadow.enabled
+        || s.inner_shadow.enabled
+        || s.outer_glow.enabled
+        || s.inner_glow.enabled
+        || s.stroke.enabled
+        || s.color_overlay.enabled
+        || s.bevel.enabled
+}

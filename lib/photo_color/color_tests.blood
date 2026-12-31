@@ -1,0 +1,56 @@
+namespace photo_color
+
+test "hex parse and round-trip" {
+    let .Some(c) = parse_hex("#336699") else { assert false }
+    assert c.r == 51 && c.g == 102 && c.b == 153 && c.a == 255
+    assert c.to_hex() == "#336699"
+
+    let .Some(short) = parse_hex("#f0a") else { assert false }
+    assert short.r == 255 && short.g == 0 && short.b == 170
+
+    let .Some(alpha) = parse_hex("11223380") else { assert false }
+    assert alpha.a == 128
+    assert alpha.to_hex() == "#11223380"
+    assert parse_hex("not-a-color").is_none()
+}
+
+test "color space round-trips (HSV, HSL, CMYK, Lab)" {
+    let (r, g, b): (f32, f32, f32) = (0.75, 0.35, 0.20)
+    let hsv = rgb_to_hsv(r, g, b)
+    let (hr, hg, hb) = hsv_to_rgb(hsv)
+    assert (hr - r).abs() < 0.01 && (hg - g).abs() < 0.01 && (hb - b).abs() < 0.01
+
+    let hsl = rgb_to_hsl(r, g, b)
+    let (lr, lg, lb) = hsl_to_rgb(hsl)
+    assert (lr - r).abs() < 0.01 && (lg - g).abs() < 0.01 && (lb - b).abs() < 0.01
+
+    let cmyk = rgb_to_cmyk(r, g, b)
+    let (cr, cg, cb) = cmyk_to_rgb(cmyk)
+    assert (cr - r).abs() < 0.01 && (cg - g).abs() < 0.01 && (cb - b).abs() < 0.01
+
+    let lab = rgb_to_lab(r, g, b)
+    let (br, bg, bb) = lab_to_rgb(lab)
+    assert (br - r).abs() < 0.02 && (bg - g).abs() < 0.02 && (bb - b).abs() < 0.02
+}
+
+test "all 34 blend modes parse and composite cleanly" {
+    let modes = all_layer_blend_modes()
+    assert modes.len() == 33
+    assert parse_blend("Pass Through") == .Some(.PassThrough)
+    assert parse_blend("Linear Dodge (Add)") == .Some(.LinearDodge)
+    assert parse_blend("svg:multiply") == .Some(.Multiply)
+    assert parse_psd_blend(BlendMode.SoftLight.psd_key()) == .SoftLight
+
+    let dst = Rgba8.rgb(180, 120, 60)
+    let src = Rgba8.rgba(80, 160, 220, 255)
+    let mul = composite_pixel(dst, src, .Multiply, 1.0, 0, 0)
+    assert mul.r < dst.r && mul.g < dst.g
+    let scr = composite_pixel(dst, src, .Screen, 1.0, 0, 0)
+    assert scr.r > dst.r && scr.g > dst.g && scr.b > dst.b
+    let diff = composite_pixel(dst, dst, .Difference, 1.0, 0, 0)
+    assert diff.r == 0 && diff.g == 0 && diff.b == 0
+    for m in modes {
+        let out = composite_pixel(dst, src, m, 0.5, 4, 7)
+        assert out.a == 255
+    }
+}

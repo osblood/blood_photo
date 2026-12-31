@@ -1,0 +1,102 @@
+/// Entry point for `hphoto`: dispatches headless CLI commands, `poraui.capture` scenes, or live GPU desktop window.
+namespace hphoto
+
+priv fn wants_capture(args: [str]) -> bool {
+    for a in args {
+        if a == "--list-scenes" || a == "--scene" || a == "--snap" || a == "--strip" || a == "--trace" || a == "--out" || a == "--video" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn first_positional_file(args: [str]) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--debug" || a == "--scene" || a == "--theme" || a == "--size" || a == "--snap" || a == "--strip" {
+            i += 2
+            continue
+        }
+        if !a.starts_with("-") { return .Some(a.clone()) }
+        i += 1
+    }
+    .None
+}
+
+/// Run Blood Photo CLI, headless capture, or native GPU desktop editor.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let args = std.os.args()
+        if try_run_cli(args.view_of()) is .Some(code) {
+            return code
+        }
+        if wants_capture(args.view_of()) {
+            let scenes = ["editor", "adjustments", "filters", "empty"]
+            return poraui.capture.command<Model, Msg>(
+                "Blood Photo",
+                poraui.capture.Size { width: 1280, height: 820 },
+                scenes,
+            ) { o =>
+                Model.for_scene(o.scene, o.dark)
+            }
+        }
+        let watch = rpcbin.stop_signals() catch { e => {
+            std.sys.Stdio.eprintln("signals: ${e.kind}")
+            return 1
+        } }
+        defer { std.sys.Signals.close(move watch) ?? () }
+
+        let model = if first_positional_file(args.view_of()) is .Some(path) {
+            match (try photo_engine.Session.from_file(path)) {
+                .Ok(sess) => {
+                    let m = Model.from_session(move sess, true)
+                    m.status = "Opened $path"
+                    m
+                }
+                .Err(e) => {
+                    let m = Model.demo(true)
+                    m.status = "Could not open $path: ${e.message}"
+                    m
+                }
+            }
+        } else {
+            Model.demo(true)
+        }
+
+        ui_debug.run_with_window(
+            "Blood Photo",
+            1280.0,
+            820.0,
+            ui.tokens.Theme.Dark,
+            watch,
+            mut model,
+            { s, mut v => ui.App.draw(s, mut v) },
+            { mut s, move msg, move cmds => { ui.App.on(mut s, msg, mut cmds); cmds } },
+            { mut s, move news =>
+                let changed = false
+                if !news.images.is_empty() {
+                    if !s.canvas_image.is_none() {
+                        s.release_images.push(s.canvas_image)
+                    }
+                    s.canvas_image = news.images[0]
+                    changed = true
+                }
+                let wish = ui_debug.Wish {
+                    release: std.mem.take(mut s.release_images)
+                    theme: .Some(if s.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
+                }
+                if s.canvas_dirty && !s.empty_mode && !s.preview.is_empty() {
+                    s.canvas_dirty = false
+                    wish.images.push(ui_debug.Pixels {
+                        rgba: s.preview.data.clone()
+                        wide: s.preview.width.to_u64()
+                        high: s.preview.height.to_u64()
+                    })
+                    changed = true
+                }
+                ui_debug.Turn { changed, wish }
+            },
+        )
+    }
+}

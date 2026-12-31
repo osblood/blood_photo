@@ -1,0 +1,8 @@
+/// Core raster pixel surfaces, 2D geometry, affine transforms, resampling, and selection masks.
+Package {
+    name: "photo_raster"
+    caps: []
+    deps: [
+        Dep { name: "photo_color", source: .Path { path: "../photo_color" } }
+    ]
+}

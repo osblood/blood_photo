@@ -1,0 +1,156 @@
+/// OpenRaster (`.ora`) layered document reader & writer (interoperates with GIMP, Krita, MyPaint, PhotoCraft).
+namespace photo_io
+
+priv fn xml_escape(s: str) -> str {
+    let a = std.text.replace(s, "&", "&amp;")
+    let b = std.text.replace(a, "\"", "&quot;")
+    let c = std.text.replace(b, "<", "&lt;")
+    std.text.replace(c, ">", "&gt;")
+}
+
+priv fn ora_blend_op(m: photo_color.BlendMode) -> str {
+    match m {
+        .Multiply => "svg:multiply"
+        .Screen => "svg:screen"
+        .Overlay => "svg:overlay"
+        .Darken => "svg:darken"
+        .Lighten => "svg:lighten"
+        .ColorDodge => "svg:color-dodge"
+        .ColorBurn => "svg:color-burn"
+        .HardLight => "svg:hard-light"
+        .SoftLight => "svg:soft-light"
+        .Difference => "svg:difference"
+        .Hue => "svg:hue"
+        .Saturation => "svg:saturation"
+        .Color => "svg:color"
+        .Luminosity => "svg:luminosity"
+        .LinearDodge => "svg:plus"
+        _ => "svg:src-over"
+    }
+}
+
+priv fn write_ora_layers(
+    layers: [photo_doc.Layer],
+    width: u32,
+    height: u32,
+    mut xml: std.bytes.Bytes,
+    mut archive: zip.Archive,
+    mut counter: u64,
+) fails { Error } {
+    // OpenRaster stack.xml lists layers TOP-TO-BOTTOM (reverse of bottom-to-top Document order).
+    let i = layers.len()
+    while i > 0 {
+        i -= 1
+        let l = layers[i]
+        let vis = if l.visible { "visible" } else { "hidden" }
+        let op = ora_blend_op(l.blend_mode)
+        if l.kind is .Group {
+            xml.push_str("    <stack name=\"${xml_escape(l.name)}\" opacity=\"${l.opacity}\" visibility=\"$vis\" composite-op=\"$op\">\n")
+            write_ora_layers(l.children.view_of(), width, height, mut xml, mut archive, mut counter)?
+            xml.push_str("    </stack>\n")
+        } else {
+            // Rasterize pixel/fill/shape/text layer into a PNG entry.
+            let tmp_doc = photo_doc.Document {
+                name: l.name.clone()
+                width
+                height
+                layers: [photo_doc.Layer { visible: true, opacity: 1.0, blend_mode: .Normal, ..l.clone() }]
+                selection: photo_raster.SelectionMask.empty(width, height)
+            }
+            let surf = photo_compose.composite_document(tmp_doc)
+            let fname = "data/layer_${counter}.png"
+            counter += 1
+            let png = encode_surface(surf, .Png, 100)?
+            archive.put(fname, png.view_of(), .Stored) catch { _ => fail Error { message: "ORA write failed for $fname" } }
+            xml.push_str("    <layer name=\"${xml_escape(l.name)}\" src=\"$fname\" x=\"0\" y=\"0\" opacity=\"${l.opacity}\" visibility=\"$vis\" composite-op=\"$op\" />\n")
+        }
+    }
+}
+
+/// Encode a `Document` as an OpenRaster `.ora` ZIP archive.
+pub fn encode_ora(doc: photo_doc.Document) -> Vec<u8> fails { Error } {
+    let archive = zip.Archive.new()
+    let mime = std.bytes.of_str("image/openraster")
+    archive.put("mimetype", mime.view_of(), .Stored) catch { _ => fail Error { message: "ORA mimetype write failed" } }
+    let xml = std.bytes.Bytes.new()
+    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    xml.push_str("<image version=\"0.0.3\" w=\"${doc.width}\" h=\"${doc.height}\">\n")
+    xml.push_str("  <stack>\n")
+    let counter: u64 = 0
+    write_ora_layers(doc.layers.view_of(), doc.width, doc.height, mut xml, mut archive, mut counter)?
+    xml.push_str("  </stack>\n</image>\n")
+    let xbytes = std.bytes.Bytes.into_vec(move xml)
+    archive.put("stack.xml", xbytes.view_of(), .Deflated) catch { _ => fail Error { message: "ORA stack.xml write failed" } }
+    let merged = photo_compose.composite_document(doc)
+    let mpng = encode_surface(merged, .Png, 100)?
+    archive.put("mergedimage.png", mpng.view_of(), .Stored) catch { _ => fail Error { message: "ORA mergedimage write failed" } }
+    let thumb_w = std.num.min(doc.width, 256u32)
+    let thumb_h = std.num.min(doc.height, 256u32)
+    let thumb = merged.resize(std.num.max(1u32, thumb_w), std.num.max(1u32, thumb_h), .Bilinear)
+    let tpng = encode_surface(thumb, .Png, 100)?
+    archive.put("Thumbnails/thumbnail.png", tpng.view_of(), .Stored) catch { _ => fail Error { message: "ORA thumbnail write failed" } }
+    archive.to_bytes()
+}
+
+priv fn xml_attr(tag: str, name: str) -> Option<str> {
+    let needle = "$name=\""
+    let .Ok(pos) = (try tag.find(needle)) else { return .None }
+    let start = pos + needle.len()
+    let .Ok(end) = (try tag.find_from("\"", start)) else { return .None }
+    .Some(tag[start..end].clone())
+}
+
+/// Decode an OpenRaster `.ora` archive into a layered `Document`.
+pub fn decode_ora(bytes: [u8], name: str) -> photo_doc.Document fails { Error } {
+    let archive = zip.Archive.from_bytes(bytes) catch { _ => fail Error { message: "Invalid .ora ZIP archive" } }
+    let xraw = archive.bytes("stack.xml", zip.Options.default()) catch { _ => fail Error { message: "Missing stack.xml in .ora" } }
+    let xstr = std.text.from_utf8(xraw) catch { _ => fail Error { message: "Invalid UTF-8 in stack.xml" } }
+    let w: u32 = 1
+    let h: u32 = 1
+    if (try xstr.find("<image")) is .Ok(img_pos) {
+        let img_end = xstr.find_from(">", img_pos) ?? xstr.len()
+        let img_tag = xstr[img_pos..img_end]
+        if xml_attr(img_tag, "w") is .Some(ws) { w = (std.num.parse_u64(ws) ?? 1).to_u32() }
+        if xml_attr(img_tag, "h") is .Some(hs) { h = (std.num.parse_u64(hs) ?? 1).to_u32() }
+    }
+    let doc = photo_doc.Document.new(name, w, h, .None)
+    let top_down: Vec<photo_doc.Layer> = []
+    let pos: u64 = 0
+    while pos < xstr.len() {
+        let .Ok(lpos) = (try xstr.find_from("<layer", pos)) else { break }
+        let lend = xstr.find_from(">", lpos) ?? xstr.len()
+        let tag = xstr[lpos..lend]
+        pos = lend + 1
+        let .Some(src) = xml_attr(tag, "src") else { continue }
+        let lname = xml_attr(tag, "name") ?? "Layer"
+        let vis = (xml_attr(tag, "visibility") ?? "visible") != "hidden"
+        let opacity: f32 = if xml_attr(tag, "opacity") is .Some(os) {
+            (std.num.parse_f64(os) ?? 1.0).to_f32()
+        } else { 1.0 }
+        let ox: i32 = if xml_attr(tag, "x") is .Some(xs) { (std.num.parse_i64(xs) ?? 0).to_i32() } else { 0 }
+        let oy: i32 = if xml_attr(tag, "y") is .Some(ys) { (std.num.parse_i64(ys) ?? 0).to_i32() } else { 0 }
+        let blend: photo_color.BlendMode = if xml_attr(tag, "composite-op") is .Some(op) {
+            photo_color.parse_blend(op) ?? .Normal
+        } else { .Normal }
+        let png = archive.bytes(src, zip.Options.default()) catch { _ => fail Error { message: "Missing ORA layer image $src" } }
+        let surf = decode_surface(png.view_of(), .Some(.Png))?
+        let id = doc.alloc_id()
+        top_down.push(photo_doc.Layer {
+            id
+            name: lname
+            kind: .Pixel { surface: move surf }
+            visible: vis
+            opacity: photo_color.clamp01(opacity)
+            blend_mode: blend
+            offset_x: ox
+            offset_y: oy
+        })
+    }
+    // Reverse top-down ORA list into bottom-to-top Document order.
+    let k = top_down.len()
+    while k > 0 {
+        k -= 1
+        doc.layers.push(top_down[k].clone())
+    }
+    doc
+}

@@ -1,0 +1,393 @@
+/// Image filters: fast separable Gaussian blur (3-pass running-sum box), Box blur, Motion blur,
+/// Unsharp Mask, High Pass, Sobel Edges, Emboss, Pixelate, Add Noise, Vignette, Twirl, Pinch/Spherize,
+/// Wave, Chromatic Aberration, Median Denoise, and Render Clouds (Perlin fBm via Blood `noise`).
+namespace photo_compose
+
+/// Fast O(1)-per-pixel horizontal + vertical box blur pass over RGBA8 surface.
+pub fn box_blur_pass(s: photo_raster.Surface, radius: u32) -> photo_raster.Surface {
+    if radius == 0 || s.is_empty() { return s.clone() }
+    let w = s.width.to_i32()
+    let h = s.height.to_i32()
+    let r = radius.to_i32()
+    let span = (2 * r + 1).to_f32()
+    let inv = 1.0 / span
+    let tmp = photo_raster.Surface.new(s.width, s.height)
+
+    // Horizontal running sum
+    for y in 0..s.height {
+        let (sr, sg, sb, sa): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+        let k = -r
+        while k <= r {
+            let cx = std.num.clamp(k, 0, w - 1).to_u32()
+            let p = s.get(cx, y)
+            sr += p.r.to_f32()
+            sg += p.g.to_f32()
+            sb += p.b.to_f32()
+            sa += p.a.to_f32()
+            k += 1
+        }
+        for x in 0..s.width {
+            tmp.set(x, y, photo_color.Rgba8 {
+                r: std.num.clamp((sr * inv + 0.5).to_i32(), 0, 255).to_u8()
+                g: std.num.clamp((sg * inv + 0.5).to_i32(), 0, 255).to_u8()
+                b: std.num.clamp((sb * inv + 0.5).to_i32(), 0, 255).to_u8()
+                a: std.num.clamp((sa * inv + 0.5).to_i32(), 0, 255).to_u8()
+            })
+            let out_x = std.num.clamp(x.to_i32() - r, 0, w - 1).to_u32()
+            let in_x = std.num.clamp(x.to_i32() + r + 1, 0, w - 1).to_u32()
+            let po = s.get(out_x, y)
+            let pi = s.get(in_x, y)
+            sr += pi.r.to_f32() - po.r.to_f32()
+            sg += pi.g.to_f32() - po.g.to_f32()
+            sb += pi.b.to_f32() - po.b.to_f32()
+            sa += pi.a.to_f32() - po.a.to_f32()
+        }
+    }
+
+    // Vertical running sum
+    let out = photo_raster.Surface.new(s.width, s.height)
+    for x in 0..s.width {
+        let (sr, sg, sb, sa): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+        let k = -r
+        while k <= r {
+            let cy = std.num.clamp(k, 0, h - 1).to_u32()
+            let p = tmp.get(x, cy)
+            sr += p.r.to_f32()
+            sg += p.g.to_f32()
+            sb += p.b.to_f32()
+            sa += p.a.to_f32()
+            k += 1
+        }
+        for y in 0..s.height {
+            out.set(x, y, photo_color.Rgba8 {
+                r: std.num.clamp((sr * inv + 0.5).to_i32(), 0, 255).to_u8()
+                g: std.num.clamp((sg * inv + 0.5).to_i32(), 0, 255).to_u8()
+                b: std.num.clamp((sb * inv + 0.5).to_i32(), 0, 255).to_u8()
+                a: std.num.clamp((sa * inv + 0.5).to_i32(), 0, 255).to_u8()
+            })
+            let out_y = std.num.clamp(y.to_i32() - r, 0, h - 1).to_u32()
+            let in_y = std.num.clamp(y.to_i32() + r + 1, 0, h - 1).to_u32()
+            let po = tmp.get(x, out_y)
+            let pi = tmp.get(x, in_y)
+            sr += pi.r.to_f32() - po.r.to_f32()
+            sg += pi.g.to_f32() - po.g.to_f32()
+            sb += pi.b.to_f32() - po.b.to_f32()
+            sa += pi.a.to_f32() - po.a.to_f32()
+        }
+    }
+    out
+}
+
+/// Fast Gaussian blur approximated by 3 separable running-sum box passes (PhotoCraft technique).
+pub fn filter_gaussian_blur(s: photo_raster.Surface, sigma: f32) -> photo_raster.Surface {
+    if sigma <= 0.25 || s.is_empty() { return s.clone() }
+    let w_ideal = ((12.0 * sigma * sigma / 3.0) + 1.0).sqrt()
+    let wl = std.f32.floor(w_ideal).to_u32()
+    let odd_wl = if wl % 2 == 0 { std.num.max(1u32, wl - 1) } else { wl }
+    let r1 = (odd_wl - 1) / 2
+    let r2 = r1 + 1
+    let pass1 = box_blur_pass(s, std.num.max(1u32, r1))
+    let pass2 = box_blur_pass(pass1, std.num.max(1u32, r1))
+    box_blur_pass(pass2, std.num.max(1u32, r2))
+}
+
+/// Directional Motion Blur along `angle_deg` for `distance` pixels.
+pub fn filter_motion_blur(s: photo_raster.Surface, angle_deg: f32, distance: u32) -> photo_raster.Surface {
+    if distance == 0 || s.is_empty() { return s.clone() }
+    let out = photo_raster.Surface.new(s.width, s.height)
+    let rad = angle_deg * (std.f32.PI / 180.0)
+    let dx = rad.cos()
+    let dy = rad.sin()
+    let samples = (distance * 2 + 1).to_i32()
+    let half = distance.to_i32()
+    let inv = 1.0 / samples.to_f32()
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let (sr, sg, sb, sa): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+            let k = -half
+            while k <= half {
+                let fx = x.to_f32() + dx * k.to_f32()
+                let fy = y.to_f32() + dy * k.to_f32()
+                let p = s.sample_bilinear(fx, fy)
+                sr += p.r.to_f32()
+                sg += p.g.to_f32()
+                sb += p.b.to_f32()
+                sa += p.a.to_f32()
+                k += 1
+            }
+            out.set(x, y, photo_color.Rgba8 {
+                r: std.num.clamp((sr * inv + 0.5).to_i32(), 0, 255).to_u8()
+                g: std.num.clamp((sg * inv + 0.5).to_i32(), 0, 255).to_u8()
+                b: std.num.clamp((sb * inv + 0.5).to_i32(), 0, 255).to_u8()
+                a: std.num.clamp((sa * inv + 0.5).to_i32(), 0, 255).to_u8()
+            })
+        }
+    }
+    out
+}
+
+/// Unsharp Mask (amount in %, e.g. 100 = 1.0x; radius in px; threshold 0..255).
+pub fn filter_unsharp_mask(s: photo_raster.Surface, amount_pct: f32, radius: f32, threshold: u8) -> photo_raster.Surface {
+    let blurred = filter_gaussian_blur(s, std.f32.max(0.5, radius))
+    let out = s.clone()
+    let amt = amount_pct / 100.0
+    let thr = threshold.to_f32()
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let o = s.get(x, y)
+            let b = blurred.get(x, y)
+            let dr = o.r.to_f32() - b.r.to_f32()
+            let dg = o.g.to_f32() - b.g.to_f32()
+            let db = o.b.to_f32() - b.b.to_f32()
+            let nr = if dr.abs() >= thr { o.r.to_f32() + dr * amt } else { o.r.to_f32() }
+            let ng = if dg.abs() >= thr { o.g.to_f32() + dg * amt } else { o.g.to_f32() }
+            let nb = if db.abs() >= thr { o.b.to_f32() + db * amt } else { o.b.to_f32() }
+            out.set(x, y, photo_color.Rgba8 {
+                r: std.num.clamp((nr + 0.5).to_i32(), 0, 255).to_u8()
+                g: std.num.clamp((ng + 0.5).to_i32(), 0, 255).to_u8()
+                b: std.num.clamp((nb + 0.5).to_i32(), 0, 255).to_u8()
+                a: o.a
+            })
+        }
+    }
+    out
+}
+
+/// High Pass filter (centered at mid-gray 128).
+pub fn filter_high_pass(s: photo_raster.Surface, radius: f32) -> photo_raster.Surface {
+    let blurred = filter_gaussian_blur(s, std.f32.max(0.5, radius))
+    let out = s.clone()
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let o = s.get(x, y)
+            let b = blurred.get(x, y)
+            out.set(x, y, photo_color.Rgba8 {
+                r: std.num.clamp(128 + (o.r.to_i32() - b.r.to_i32()) / 2, 0, 255).to_u8()
+                g: std.num.clamp(128 + (o.g.to_i32() - b.g.to_i32()) / 2, 0, 255).to_u8()
+                b: std.num.clamp(128 + (o.b.to_i32() - b.b.to_i32()) / 2, 0, 255).to_u8()
+                a: o.a
+            })
+        }
+    }
+    out
+}
+
+priv fn clamped_luma(s: photo_raster.Surface, ix: i32, iy: i32) -> f32 {
+    let p = s.get(std.num.clamp(ix, 0, s.width.to_i32() - 1).to_u32(), std.num.clamp(iy, 0, s.height.to_i32() - 1).to_u32())
+    photo_color.luma_709(p.r.to_f32(), p.g.to_f32(), p.b.to_f32())
+}
+
+/// Sobel edge detection (Find Edges).
+pub fn filter_find_edges(s: photo_raster.Surface) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(s.width, s.height)
+    for y in 0..s.height {
+        let yi = y.to_i32()
+        for x in 0..s.width {
+            let xi = x.to_i32()
+            let gx = -clamped_luma(s, xi - 1, yi - 1) - 2.0 * clamped_luma(s, xi - 1, yi) - clamped_luma(s, xi - 1, yi + 1)
+                + clamped_luma(s, xi + 1, yi - 1) + 2.0 * clamped_luma(s, xi + 1, yi) + clamped_luma(s, xi + 1, yi + 1)
+            let gy = -clamped_luma(s, xi - 1, yi - 1) - 2.0 * clamped_luma(s, xi, yi - 1) - clamped_luma(s, xi + 1, yi - 1)
+                + clamped_luma(s, xi - 1, yi + 1) + 2.0 * clamped_luma(s, xi, yi + 1) + clamped_luma(s, xi + 1, yi + 1)
+            let mag = (gx * gx + gy * gy).sqrt()
+            let inv = std.num.clamp(255 - mag.to_i32(), 0, 255).to_u8()
+            out.set(x, y, photo_color.Rgba8 { r: inv, g: inv, b: inv, a: s.get(x, y).a })
+        }
+    }
+    out
+}
+
+/// Directional Emboss filter.
+pub fn filter_emboss(s: photo_raster.Surface, angle_deg: f32, height: f32, amount: f32) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(s.width, s.height)
+    let rad = angle_deg * (std.f32.PI / 180.0)
+    let dx = rad.cos() * std.f32.max(1.0, height)
+    let dy = rad.sin() * std.f32.max(1.0, height)
+    let scale = amount / 100.0
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let a = s.sample_bilinear(x.to_f32() - dx, y.to_f32() - dy)
+            let b = s.sample_bilinear(x.to_f32() + dx, y.to_f32() + dy)
+            let d = (photo_color.luma_709(b.r.to_f32(), b.g.to_f32(), b.b.to_f32())
+                - photo_color.luma_709(a.r.to_f32(), a.g.to_f32(), a.b.to_f32())) * scale
+            let v = std.num.clamp(128 + d.to_i32(), 0, 255).to_u8()
+            out.set(x, y, photo_color.Rgba8 { r: v, g: v, b: v, a: s.get(x, y).a })
+        }
+    }
+    out
+}
+
+/// Mosaic / Pixelate filter averaging `cell_size x cell_size` blocks.
+pub fn filter_pixelate(s: photo_raster.Surface, cell_size: u32) -> photo_raster.Surface {
+    let cell = std.num.max(2u32, cell_size)
+    let out = photo_raster.Surface.new(s.width, s.height)
+    let by: u32 = 0
+    while by < s.height {
+        let bx: u32 = 0
+        while bx < s.width {
+            let x1 = std.num.min(bx + cell, s.width)
+            let y1 = std.num.min(by + cell, s.height)
+            let (sr, sg, sb, sa, cnt): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+            for y in by..y1 {
+                for x in bx..x1 {
+                    let p = s.get(x, y)
+                    sr += p.r.to_u64()
+                    sg += p.g.to_u64()
+                    sb += p.b.to_u64()
+                    sa += p.a.to_u64()
+                    cnt += 1
+                }
+            }
+            let avg = photo_color.Rgba8 {
+                r: (sr / cnt).to_u8()
+                g: (sg / cnt).to_u8()
+                b: (sb / cnt).to_u8()
+                a: (sa / cnt).to_u8()
+            }
+            for y in by..y1 {
+                for x in bx..x1 { out.set(x, y, avg) }
+            }
+            bx += cell
+        }
+        by += cell
+    }
+    out
+}
+
+/// Add deterministic procedural film grain / noise (`amount` in 0..100, `monochrome`).
+pub fn filter_add_noise(s: photo_raster.Surface, amount: f32, monochrome: bool, seed: u32) -> photo_raster.Surface {
+    let out = s.clone()
+    let n = noise.Noise { seed }
+    let amp = amount * 2.55
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let p = s.get(x, y)
+            if p.a == 0 { continue }
+            let xi = x.to_i32()
+            let yi = y.to_i32()
+            if monochrome {
+                let d = n.signed(xi, yi, 0, 0) * amp
+                out.set(x, y, photo_color.Rgba8 {
+                    r: std.num.clamp((p.r.to_f32() + d).to_i32(), 0, 255).to_u8()
+                    g: std.num.clamp((p.g.to_f32() + d).to_i32(), 0, 255).to_u8()
+                    b: std.num.clamp((p.b.to_f32() + d).to_i32(), 0, 255).to_u8()
+                    a: p.a
+                })
+            } else {
+                let dr = n.signed(xi, yi, 1, 0) * amp
+                let dg = n.signed(xi, yi, 2, 0) * amp
+                let db = n.signed(xi, yi, 3, 0) * amp
+                out.set(x, y, photo_color.Rgba8 {
+                    r: std.num.clamp((p.r.to_f32() + dr).to_i32(), 0, 255).to_u8()
+                    g: std.num.clamp((p.g.to_f32() + dg).to_i32(), 0, 255).to_u8()
+                    b: std.num.clamp((p.b.to_f32() + db).to_i32(), 0, 255).to_u8()
+                    a: p.a
+                })
+            }
+        }
+    }
+    out
+}
+
+/// Lens Vignette darkening (or brightening when `strength` < 0) around canvas corners.
+pub fn filter_vignette(s: photo_raster.Surface, strength: f32, midpoint: f32) -> photo_raster.Surface {
+    let out = s.clone()
+    let cx = s.width.to_f32() * 0.5
+    let cy = s.height.to_f32() * 0.5
+    let max_r = (cx * cx + cy * cy).sqrt()
+    if max_r <= 0.001 { return out }
+    let edge0 = photo_color.clamp01(midpoint)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let p = s.get(x, y)
+            let dx = x.to_f32() + 0.5 - cx
+            let dy = y.to_f32() + 0.5 - cy
+            let d = (dx * dx + dy * dy).sqrt() / max_r
+            let falloff = std.f32.smoothstep(edge0, 1.0, d)
+            let mult = photo_color.clamp01(1.0 - strength * falloff)
+            out.set(x, y, photo_color.Rgba8 {
+                r: photo_color.f32_to_u8(photo_color.u8_to_f32(p.r) * mult)
+                g: photo_color.f32_to_u8(photo_color.u8_to_f32(p.g) * mult)
+                b: photo_color.f32_to_u8(photo_color.u8_to_f32(p.b) * mult)
+                a: p.a
+            })
+        }
+    }
+    out
+}
+
+/// Twirl geometric distortion around image center (`angle_deg` e.g. -360..360).
+pub fn filter_twirl(s: photo_raster.Surface, angle_deg: f32) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(s.width, s.height)
+    let cx = s.width.to_f32() * 0.5
+    let cy = s.height.to_f32() * 0.5
+    let max_r = std.f32.min(cx, cy)
+    if max_r <= 0.001 { return s.clone() }
+    let max_rad = angle_deg * (std.f32.PI / 180.0)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let dx = x.to_f32() + 0.5 - cx
+            let dy = y.to_f32() + 0.5 - cy
+            let r = (dx * dx + dy * dy).sqrt()
+            if r < max_r {
+                let t = 1.0 - r / max_r
+                let theta = std.f32.atan2(dy, dx) + max_rad * t * t
+                let sx = cx + r * theta.cos() - 0.5
+                let sy = cy + r * theta.sin() - 0.5
+                out.set(x, y, s.sample_bilinear(sx, sy))
+            } else {
+                out.set(x, y, s.get(x, y))
+            }
+        }
+    }
+    out
+}
+
+/// Wave / Ripple distortion.
+pub fn filter_wave(s: photo_raster.Surface, amplitude: f32, wavelength: f32) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(s.width, s.height)
+    let wl = std.f32.max(wavelength, 2.0)
+    let k = std.f32.TAU / wl
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let sx = x.to_f32() + amplitude * (y.to_f32() * k).sin()
+            let sy = y.to_f32() + amplitude * (x.to_f32() * k).cos()
+            out.set(x, y, s.sample_bilinear(sx, sy))
+        }
+    }
+    out
+}
+
+/// Chromatic Aberration (radial R/B channel shift in pixels).
+pub fn filter_chromatic_aberration(s: photo_raster.Surface, shift_px: f32) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(s.width, s.height)
+    let cx = s.width.to_f32() * 0.5
+    let cy = s.height.to_f32() * 0.5
+    let max_r = std.f32.max((cx * cx + cy * cy).sqrt(), 1.0)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let dx = (x.to_f32() - cx) / max_r
+            let dy = (y.to_f32() - cy) / max_r
+            let pr = s.sample_bilinear(x.to_f32() + dx * shift_px, y.to_f32() + dy * shift_px)
+            let pg = s.get(x, y)
+            let pb = s.sample_bilinear(x.to_f32() - dx * shift_px, y.to_f32() - dy * shift_px)
+            out.set(x, y, photo_color.Rgba8 { r: pr.r, g: pg.g, b: pb.b, a: pg.a })
+        }
+    }
+    out
+}
+
+/// Render Clouds procedural Perlin fBm texture between `fg` and `bg` colors.
+pub fn render_clouds(width: u32, height: u32, fg: photo_color.Rgba8, bg: photo_color.Rgba8, scale: f32, seed: u32) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(width, height)
+    let n = noise.Noise { seed }
+    let spec = noise.Fractal { basis: .Perlin, kind: .Fbm, octaves: 5, lacunarity: 2.0, gain: 0.5 }
+    let inv_scale = 1.0 / std.f32.max(scale, 1.0)
+    for y in 0..height {
+        for x in 0..width {
+            let s = n.fractal2(x.to_f32() * inv_scale, y.to_f32() * inv_scale, spec)
+            let t = photo_color.clamp01(s.value * 0.5 + 0.5)
+            out.set(x, y, photo_color.lerp_rgba8(bg, fg, t))
+        }
+    }
+    out
+}

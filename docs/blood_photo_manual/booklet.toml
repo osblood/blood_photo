@@ -1,0 +1,6 @@
+title    = "Blood Photo Manual"
+subtitle = "Native raster photo editor and headless imaging engine in Blood"
+author   = "Hero Engineering"
+date     = "2026"
+template = "clean-eu"
+formats  = ["pdf", "ebook"]

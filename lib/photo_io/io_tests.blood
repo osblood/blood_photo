@@ -1,0 +1,59 @@
+namespace photo_io
+
+test "PNG, QOI, TGA, PPM flat codec round-trips" {
+    let s = photo_raster.Surface.filled(12, 8, photo_color.Rgba8.rgb(30, 120, 210))
+    s.set(0, 0, photo_color.Rgba8.rgba(255, 64, 32, 200))
+    s.set(11, 7, photo_color.Rgba8.rgb(10, 240, 90))
+
+    let png = encode_surface(s, .Png, 100)?
+    let d_png = decode_surface(png.view_of(), .Some(.Png))?
+    assert d_png.width == 12 && d_png.height == 8
+    assert d_png.get(0, 0) == photo_color.Rgba8.rgba(255, 64, 32, 200)
+
+    let qoi = encode_surface(s, .Qoi, 100)?
+    assert sniff_format(qoi.view_of()) == .Some(.Qoi)
+    let d_qoi = decode_surface(qoi.view_of(), .None)?
+    assert d_qoi.get(0, 0) == photo_color.Rgba8.rgba(255, 64, 32, 200)
+    assert d_qoi.get(11, 7) == photo_color.Rgba8.rgb(10, 240, 90)
+
+    let tga = encode_surface(s, .Tga, 100)?
+    let d_tga = decode_surface(tga.view_of(), .Some(.Tga))?
+    assert d_tga.get(0, 0) == photo_color.Rgba8.rgba(255, 64, 32, 200)
+
+    let ppm = encode_surface(s, .Ppm, 100)?
+    let d_ppm = decode_surface(ppm.view_of(), .Some(.Ppm))?
+    assert d_ppm.get(11, 7) == photo_color.Rgba8.rgb(10, 240, 90)
+}
+
+test "layered .bphoto, .ora, and .psd round-trips" {
+    let doc = photo_doc.Document.new("Layered", 20, 16, .Some(photo_color.Rgba8.rgb(20, 40, 80)))
+    let top = photo_raster.Surface.filled(20, 16, photo_color.Rgba8.rgba(220, 60, 40, 180))
+    let tid = doc.add_pixel_layer("Red Wash", move top)
+    if doc.find_index(tid) is .Some(ix) {
+        doc.layers[ix].blend_mode = .Multiply
+        doc.layers[ix].opacity = 0.75
+    }
+    let _ = doc.add_adjustment_layer("Bright", .BrightnessContrast { brightness: 10.0, contrast: 15.0 })
+
+    // 1. .bphoto preserves all 3 layers including adjustment layer
+    let bp = encode_bphoto(doc)?
+    assert sniff_format(bp.view_of()) == .Some(.Bphoto)
+    let bp_doc = decode_bphoto(bp.view_of())?
+    assert bp_doc.layers.len() == 3
+    assert bp_doc.layers[1].blend_mode == .Multiply
+
+    // 2. .ora round-trip preserves raster layers & blend modes
+    let ora = encode_ora(doc)?
+    assert sniff_format(ora.view_of()) == .Some(.Ora)
+    let ora_doc = decode_ora(ora.view_of(), "ora")?
+    assert ora_doc.width == 20 && ora_doc.height == 16 && ora_doc.layers.len() >= 2
+
+    // 3. .psd round-trip preserves layered 8BIM records & PackBits RLE channels
+    let psd = encode_psd(doc)
+    assert sniff_format(psd.view_of()) == .Some(.Psd)
+    let psd_doc = decode_psd(psd.view_of(), "psd")?
+    assert psd_doc.width == 20 && psd_doc.height == 16
+    assert psd_doc.layers.len() == 3
+    assert psd_doc.layers[1].name == "Red Wash"
+    assert psd_doc.layers[1].blend_mode == .Multiply
+}

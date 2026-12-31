@@ -1,0 +1,9 @@
+/// Non-destructive layered photo document model: layers, masks, 17 adjustments, layer styles, vector shapes, guides, and history.
+Package {
+    name: "photo_doc"
+    caps: []
+    deps: [
+        Dep { name: "photo_color", source: .Path { path: "../photo_color" } }
+        Dep { name: "photo_raster", source: .Path { path: "../photo_raster" } }
+    ]
+}

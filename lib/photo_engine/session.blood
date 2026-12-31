@@ -1,0 +1,220 @@
+/// Interactive editing Session holding an open Document, active tool/layer, colors, brush, zoom, and Undo/Redo history.
+namespace photo_engine
+
+@derive(Copy, Eq, std.Json)
+pub enum ToolKind {
+    Move
+    MarqueeRect
+    MarqueeEllipse
+    MagicWand
+    Crop
+    Brush
+    Eraser
+    PaintBucket
+    Gradient
+    Eyedropper
+    ShapeRect
+    ShapeEllipse
+    Text
+    Hand
+    Zoom
+}
+
+pub fn ToolKind.label(t: ToolKind) -> str {
+    match t {
+        .Move => "Move"
+        .MarqueeRect => "Rect Marquee"
+        .MarqueeEllipse => "Elliptical Marquee"
+        .MagicWand => "Magic Wand"
+        .Crop => "Crop"
+        .Brush => "Brush"
+        .Eraser => "Eraser"
+        .PaintBucket => "Paint Bucket"
+        .Gradient => "Gradient"
+        .Eyedropper => "Eyedropper"
+        .ShapeRect => "Rectangle"
+        .ShapeEllipse => "Ellipse"
+        .Text => "Type"
+        .Hand => "Hand"
+        .Zoom => "Zoom"
+    }
+}
+
+pub fn ToolKind.shortcut(t: ToolKind) -> str {
+    match t {
+        .Move => "V"
+        .MarqueeRect => "M"
+        .MarqueeEllipse => "Shift+M"
+        .MagicWand => "W"
+        .Crop => "C"
+        .Brush => "B"
+        .Eraser => "E"
+        .PaintBucket => "G"
+        .Gradient => "Shift+G"
+        .Eyedropper => "I"
+        .ShapeRect => "U"
+        .ShapeEllipse => "Shift+U"
+        .Text => "T"
+        .Hand => "H"
+        .Zoom => "Z"
+    }
+}
+
+/// Complete editing session state shared by the CLI, agent command runner, and desktop UI.
+pub struct Session {
+    pub doc: photo_doc.Document
+    pub path: Option<str> = .None
+    pub active_layer: u64 = 0
+    pub active_tool: ToolKind = .Move
+    pub fg_color: photo_color.Rgba8 = photo_color.Rgba8 { r: 235, g: 95, b: 64, a: 255 }
+    pub bg_color: photo_color.Rgba8 = photo_color.Rgba8 { r: 28, g: 34, b: 48, a: 255 }
+    pub brush: photo_compose.BrushSpec = photo_compose.BrushSpec {}
+    pub zoom: f32 = 1.0
+    pub dirty: bool = false
+    pub revision: u64 = 1
+    pub history: photo_doc.History
+}
+
+pub fn Session.new(doc: photo_doc.Document) -> Session {
+    let active: u64 = if doc.layers.is_empty() { 0 } else { doc.layers.len() - 1 }
+    let hist = photo_doc.History.new("Open Document", doc, 50)
+    Session { doc: doc.clone(), active_layer: active, history: hist }
+}
+
+pub fn Session.from_file(path: str) -> Session needs { std.sys.Fs } fails { photo_io.Error } {
+    let doc = photo_io.open_document(path)?
+    let s = Session.new(doc)
+    s.path = .Some(path.clone())
+    s
+}
+
+/// Record a history snapshot after mutating `s.doc`.
+pub fn Session.commit(mut s: Session, label: str) {
+    s.dirty = true
+    s.revision += 1
+    if !s.doc.layers.is_empty() && s.active_layer >= s.doc.layers.len() {
+        s.active_layer = s.doc.layers.len() - 1
+    }
+    s.history.push(label, s.doc)
+}
+
+pub fn Session.undo(mut s: Session) -> bool {
+    let .Some(prev) = s.history.undo() else { return false }
+    s.doc = prev
+    s.revision += 1
+    if !s.doc.layers.is_empty() && s.active_layer >= s.doc.layers.len() {
+        s.active_layer = s.doc.layers.len() - 1
+    }
+    true
+}
+
+pub fn Session.redo(mut s: Session) -> bool {
+    let .Some(next) = s.history.redo() else { return false }
+    s.doc = next
+    s.revision += 1
+    if !s.doc.layers.is_empty() && s.active_layer >= s.doc.layers.len() {
+        s.active_layer = s.doc.layers.len() - 1
+    }
+    true
+}
+
+/// Build a rich sample composition (sunset gradient sky, mountains, sun, reflection, caption, and live Vibrance adjustment)
+/// for instant demo, benchmarking, and visual QA.
+pub fn sample_landscape_document(width: u32, height: u32) -> photo_doc.Document {
+    let doc = photo_doc.Document.new("Sunset Coast", width, height, .None)
+    let wf = width.to_f32()
+    let hf = height.to_f32()
+
+    // 1. Sky Gradient Fill Layer
+    let sky = photo_doc.FillContent.Gradient {
+        gradient: photo_doc.GradientFill {
+            style: .Linear
+            angle_deg: 90.0
+            stops: [
+                photo_doc.GradientStop { position: 0.0, color: photo_color.Rgba8.rgb(18, 28, 68) },
+                photo_doc.GradientStop { position: 0.45, color: photo_color.Rgba8.rgb(112, 62, 128) },
+                photo_doc.GradientStop { position: 0.72, color: photo_color.Rgba8.rgb(236, 118, 72) },
+                photo_doc.GradientStop { position: 1.0, color: photo_color.Rgba8.rgb(252, 204, 112) },
+            ]
+        }
+    }
+    let _ = doc.add_fill_layer("Sunset Sky", move sky)
+
+    // 2. Soft Clouds (Screen blend)
+    let clouds = photo_compose.render_clouds(
+        width,
+        height,
+        photo_color.Rgba8.rgba(255, 224, 198, 120),
+        photo_color.Rgba8.clear(),
+        std.f32.max(wf * 0.14, 12.0),
+        7,
+    )
+    let cid = doc.add_pixel_layer("Clouds", move clouds)
+    if doc.find_index(cid) is .Some(ix) {
+        doc.layers[ix].blend_mode = .Screen
+        doc.layers[ix].opacity = 0.55
+    }
+
+    // 3. Glowing Sun Shape with Outer Glow
+    let sun = photo_doc.VectorShape {
+        kind: .Ellipse { cx: wf * 0.5, cy: hf * 0.48, rx: hf * 0.15, ry: hf * 0.15 }
+        fill: .Some(.Solid { color: photo_color.Rgba8.rgb(255, 240, 185) })
+    }
+    let sid = doc.add_shape_layer("Sun", move sun)
+    if doc.find_index(sid) is .Some(ix) {
+        doc.layers[ix].styles.outer_glow = photo_doc.GlowEffect {
+            enabled: true
+            color: photo_color.Rgba8.rgb(255, 175, 80)
+            opacity: 0.85
+            blur_radius: std.f32.max(hf * 0.06, 6.0)
+        }
+    }
+
+    // 4. Horizon Sea Strip
+    let sea = photo_doc.VectorShape {
+        kind: .Rect { x: 0.0, y: hf * 0.62, w: wf, h: hf * 0.38 }
+        fill: .Some(.Gradient {
+            gradient: photo_doc.GradientFill {
+                style: .Linear
+                angle_deg: 90.0
+                stops: [
+                    photo_doc.GradientStop { position: 0.0, color: photo_color.Rgba8.rgb(34, 48, 86) },
+                    photo_doc.GradientStop { position: 1.0, color: photo_color.Rgba8.rgb(12, 18, 36) },
+                ]
+            }
+        })
+    }
+    let _ = doc.add_shape_layer("Ocean Horizon", move sea)
+
+    // 5. Geometric Accent Badge
+    let badge = photo_doc.VectorShape {
+        kind: .Star { cx: wf * 0.84, cy: hf * 0.20, outer_radius: hf * 0.075, inner_radius: hf * 0.032, points: 5 }
+        fill: .Some(.Solid { color: photo_color.Rgba8.rgb(255, 232, 156) })
+        stroke_color: .Some(photo_color.Rgba8.white())
+        stroke_width: 1.5
+    }
+    let _ = doc.add_shape_layer("Star Badge", move badge)
+
+    // 6. Title Type Layer with Drop Shadow
+    let title = photo_doc.TextLayerData {
+        text: "BLOOD PHOTO"
+        x: wf * 0.06
+        y: hf * 0.78
+        font_size: std.f32.max(hf * 0.075, 14.0)
+        color: photo_color.Rgba8.white()
+        bold: true
+    }
+    let tid = doc.add_text_layer("Title", move title)
+    if doc.find_index(tid) is .Some(ix) {
+        doc.layers[ix].styles.drop_shadow = photo_doc.DropShadowEffect {
+            enabled: true
+            opacity: 0.75
+            distance: 4.0
+            blur_radius: 4.0
+        }
+    }
+
+    // 7. Non-destructive Vibrance Adjustment Layer
+    let _ = doc.add_adjustment_layer("Vibrance", .Vibrance { vibrance: 24.0, saturation: 8.0, temperature: 6.0 })
+    doc
+}

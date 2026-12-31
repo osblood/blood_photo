@@ -1,0 +1,5 @@
+/// Pure Blood color types, space conversions (RGB/HSV/HSL/Lab/CMYK), and all 34 PhotoCraft blend modes.
+Package {
+    name: "photo_color"
+    caps: []
+}

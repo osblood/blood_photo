@@ -1,0 +1,88 @@
+/// Integer and floating-point 2D geometry primitives and affine transforms.
+namespace photo_raster
+
+@derive(Copy, Eq, std.Json)
+pub struct PointI {
+    pub x: i32 = 0
+    pub y: i32 = 0
+}
+
+@derive(Copy, std.Json)
+pub struct PointF {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct RectI {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: u32 = 0
+    pub h: u32 = 0
+}
+
+/// 2D affine matrix: `[a c tx; b d ty; 0 0 1]`.
+@derive(Copy, std.Json)
+pub struct Affine2D {
+    pub a: f32 = 1.0
+    pub b: f32 = 0.0
+    pub c: f32 = 0.0
+    pub d: f32 = 1.0
+    pub tx: f32 = 0.0
+    pub ty: f32 = 0.0
+}
+
+pub fn RectI.new(x: i32, y: i32, w: u32, h: u32) -> RectI { RectI { x, y, w, h } }
+pub fn RectI.is_empty(r: RectI) -> bool { r.w == 0 || r.h == 0 }
+pub fn RectI.right(r: RectI) -> i32 { r.x + r.w.to_i32() }
+pub fn RectI.bottom(r: RectI) -> i32 { r.y + r.h.to_i32() }
+
+pub fn RectI.intersect(a: RectI, b: RectI) -> RectI {
+    let x0 = std.num.max(a.x, b.x)
+    let y0 = std.num.max(a.y, b.y)
+    let x1 = std.num.min(a.right(), b.right())
+    let y1 = std.num.min(a.bottom(), b.bottom())
+    if x1 <= x0 || y1 <= y0 { return RectI.new(0, 0, 0, 0) }
+    RectI.new(x0, y0, (x1 - x0).to_u32(), (y1 - y0).to_u32())
+}
+
+pub fn Affine2D.identity() -> Affine2D { Affine2D {} }
+pub fn Affine2D.translate(tx: f32, ty: f32) -> Affine2D { Affine2D { tx, ty } }
+pub fn Affine2D.scale(sx: f32, sy: f32) -> Affine2D { Affine2D { a: sx, d: sy } }
+
+pub fn Affine2D.rotate_deg(deg: f32) -> Affine2D {
+    let rad = deg * (std.f32.PI / 180.0)
+    let co = rad.cos()
+    let si = rad.sin()
+    Affine2D { a: co, b: si, c: -si, d: co }
+}
+
+pub fn Affine2D.mul(m: Affine2D, n: Affine2D) -> Affine2D {
+    Affine2D {
+        a: m.a * n.a + m.c * n.b
+        b: m.b * n.a + m.d * n.b
+        c: m.a * n.c + m.c * n.d
+        d: m.b * n.c + m.d * n.d
+        tx: m.a * n.tx + m.c * n.ty + m.tx
+        ty: m.b * n.tx + m.d * n.ty + m.ty
+    }
+}
+
+pub fn Affine2D.apply(m: Affine2D, p: PointF) -> PointF {
+    PointF { x: m.a * p.x + m.c * p.y + m.tx, y: m.b * p.x + m.d * p.y + m.ty }
+}
+
+pub fn Affine2D.invert(m: Affine2D) -> Option<Affine2D> {
+    let det = m.a * m.d - m.b * m.c
+    if det.abs() < 0.000001 { return .None }
+    let inv = 1.0 / det
+    let a = m.d * inv
+    let b = -m.b * inv
+    let c = -m.c * inv
+    let d = m.a * inv
+    .Some(Affine2D {
+        a, b, c, d,
+        tx: -(a * m.tx + c * m.ty),
+        ty: -(b * m.tx + d * m.ty),
+    })
+}

@@ -1,0 +1,733 @@
+/// Unified JSON-parameterized Command Registry (mirrors PhotoCraft's agent-first command architecture).
+/// The desktop UI, headless CLI (`hphoto run`, `hphoto batch`), and automation flows all execute the exact same commands.
+namespace photo_engine
+
+@derive(std.Json)
+pub struct ActionStep {
+    pub command: str
+    pub params: str = "{}"
+}
+
+@derive(std.Json)
+pub struct CommandInfo {
+    pub id: str
+    pub category: str
+    pub summary: str
+}
+
+@derive(std.Json)
+pub struct CommandResult {
+    pub ok: bool
+    pub message: str
+    pub data_json: str = "{}"
+}
+
+@derive(std.Json)
+pub struct DocInfoJson {
+    pub name: str
+    pub width: u32
+    pub height: u32
+    pub dpi: f32
+    pub layer_count: u64
+    pub layers: Vec<LayerInfoJson>
+}
+
+@derive(std.Json)
+pub struct LayerInfoJson {
+    pub id: u64
+    pub name: str
+    pub kind: str
+    pub visible: bool
+    pub opacity: f32
+    pub blend_mode: str
+}
+
+pub struct CmdError {
+    pub message: str
+}
+
+/// Complete catalog of registered commands (displayed by `hphoto commands`).
+pub fn list_commands() -> Vec<CommandInfo> {
+    [
+        CommandInfo { id: "document.new", category: "document", summary: "Create a new document {width, height, name, fill}" },
+        CommandInfo { id: "document.info", category: "document", summary: "Inspect dimensions, DPI, and layer stack" },
+        CommandInfo { id: "document.resize", category: "document", summary: "Resample document {width, height, resample}" },
+        CommandInfo { id: "document.crop", category: "document", summary: "Crop document {x, y, width, height}" },
+        CommandInfo { id: "document.rotate", category: "document", summary: "Rotate document {angle: 90|180|270}" },
+        CommandInfo { id: "document.flip", category: "document", summary: "Flip document {axis: horizontal|vertical}" },
+        CommandInfo { id: "document.flatten", category: "document", summary: "Flatten all visible layers into one pixel layer" },
+        CommandInfo { id: "layer.new", category: "layer", summary: "Add an empty or solid pixel layer {name, color}" },
+        CommandInfo { id: "layer.duplicate", category: "layer", summary: "Duplicate active or indexed layer {index}" },
+        CommandInfo { id: "layer.delete", category: "layer", summary: "Delete active or indexed layer {index}" },
+        CommandInfo { id: "layer.rename", category: "layer", summary: "Rename active layer {name}" },
+        CommandInfo { id: "layer.setOpacity", category: "layer", summary: "Set layer opacity 0..1 or 0..100 {opacity}" },
+        CommandInfo { id: "layer.setBlendMode", category: "layer", summary: "Set layer blend mode {mode}" },
+        CommandInfo { id: "layer.setVisible", category: "layer", summary: "Show or hide layer {visible}" },
+        CommandInfo { id: "layer.move", category: "layer", summary: "Reorder layer {from, to}" },
+        CommandInfo { id: "layer.newFillLayer.solid", category: "layer", summary: "Add Solid Color fill layer {name, color}" },
+        CommandInfo { id: "layer.newFillLayer.gradient", category: "layer", summary: "Add Linear/Radial Gradient fill layer {name, from, to, angle}" },
+        CommandInfo { id: "layer.newShapeLayer.rect", category: "layer", summary: "Add Rectangle shape layer {x, y, w, h, radius, fill, stroke, stroke_width}" },
+        CommandInfo { id: "layer.newShapeLayer.ellipse", category: "layer", summary: "Add Ellipse shape layer {cx, cy, rx, ry, fill, stroke, stroke_width}" },
+        CommandInfo { id: "layer.newTextLayer", category: "layer", summary: "Add Type layer {text, x, y, size, color, bold}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.brightnessContrast", category: "adjustment", summary: "Add Brightness/Contrast adjustment {brightness, contrast}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.levels", category: "adjustment", summary: "Add Levels adjustment {in_black, in_white, gamma, out_black, out_white}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.curves", category: "adjustment", summary: "Add Curves adjustment {lift, mid, gain}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.exposure", category: "adjustment", summary: "Add Exposure adjustment {exposure, offset, gamma}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.vibrance", category: "adjustment", summary: "Add Vibrance/Temperature adjustment {vibrance, saturation, temperature, tint}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.hueSaturation", category: "adjustment", summary: "Add Hue/Saturation adjustment {hue, saturation, lightness, colorize}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.blackAndWhite", category: "adjustment", summary: "Add Black & White adjustment {reds, greens, blues}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.photoFilter", category: "adjustment", summary: "Add Photo Filter adjustment {color, density}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.invert", category: "adjustment", summary: "Add Invert adjustment layer" },
+        CommandInfo { id: "layer.newAdjustmentLayer.posterize", category: "adjustment", summary: "Add Posterize adjustment {levels}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.threshold", category: "adjustment", summary: "Add Threshold adjustment {level}" },
+        CommandInfo { id: "layer.setStyle.dropShadow", category: "style", summary: "Enable Drop Shadow on active layer {distance, blur, opacity, angle}" },
+        CommandInfo { id: "layer.setStyle.outerGlow", category: "style", summary: "Enable Outer Glow on active layer {color, blur, opacity}" },
+        CommandInfo { id: "layer.setStyle.stroke", category: "style", summary: "Enable Stroke style on active layer {color, size, opacity}" },
+        CommandInfo { id: "adjust.autoContrast", category: "adjustment", summary: "Apply Auto Contrast to active pixel layer" },
+        CommandInfo { id: "adjust.autoTone", category: "adjustment", summary: "Apply Auto Tone to active pixel layer" },
+        CommandInfo { id: "adjust.equalize", category: "adjustment", summary: "Apply Histogram Equalize to active pixel layer" },
+        CommandInfo { id: "filter.blur.gaussian", category: "filter", summary: "Gaussian Blur on active pixel layer {radius}" },
+        CommandInfo { id: "filter.blur.box", category: "filter", summary: "Box Blur on active pixel layer {radius}" },
+        CommandInfo { id: "filter.blur.motion", category: "filter", summary: "Motion Blur on active pixel layer {angle, distance}" },
+        CommandInfo { id: "filter.sharpen.unsharpMask", category: "filter", summary: "Unsharp Mask on active pixel layer {amount, radius, threshold}" },
+        CommandInfo { id: "filter.other.highPass", category: "filter", summary: "High Pass filter {radius}" },
+        CommandInfo { id: "filter.stylize.findEdges", category: "filter", summary: "Sobel Find Edges filter" },
+        CommandInfo { id: "filter.stylize.emboss", category: "filter", summary: "Emboss filter {angle, height, amount}" },
+        CommandInfo { id: "filter.pixelate.mosaic", category: "filter", summary: "Pixelate / Mosaic filter {cell_size}" },
+        CommandInfo { id: "filter.noise.add", category: "filter", summary: "Add Noise {amount, monochrome, seed}" },
+        CommandInfo { id: "filter.lens.vignette", category: "filter", summary: "Lens Vignette {strength, midpoint}" },
+        CommandInfo { id: "filter.distort.twirl", category: "filter", summary: "Twirl distortion {angle}" },
+        CommandInfo { id: "filter.distort.wave", category: "filter", summary: "Wave distortion {amplitude, wavelength}" },
+        CommandInfo { id: "filter.lens.chromaticAberration", category: "filter", summary: "Chromatic Aberration {shift}" },
+        CommandInfo { id: "filter.render.clouds", category: "filter", summary: "Render Perlin fBm Clouds on active pixel layer {scale, seed}" },
+        CommandInfo { id: "select.rect", category: "selection", summary: "Rectangular marquee {x, y, width, height}" },
+        CommandInfo { id: "select.ellipse", category: "selection", summary: "Elliptical marquee {x, y, width, height}" },
+        CommandInfo { id: "select.all", category: "selection", summary: "Select entire canvas" },
+        CommandInfo { id: "select.none", category: "selection", summary: "Deselect all" },
+        CommandInfo { id: "select.invert", category: "selection", summary: "Invert active selection" },
+        CommandInfo { id: "select.feather", category: "selection", summary: "Feather selection {radius}" },
+        CommandInfo { id: "paint.stroke", category: "paint", summary: "Paint brush stroke {x0, y0, x1, y1, radius, color, hardness}" },
+        CommandInfo { id: "history.undo", category: "history", summary: "Undo last action" },
+        CommandInfo { id: "history.redo", category: "history", summary: "Redo next action" },
+        CommandInfo { id: "histogram.compute", category: "analysis", summary: "Compute composite RGB & luminance histogram" },
+    ]
+}
+
+// --- JSON parameter extraction helpers ---
+
+priv fn json_f32(params: str, key: str, fallback: f32) -> f32 {
+    let b = std.bytes.of_str(params)
+    let cur = std.json.Cursor.new(b.view_of())
+    let .Ok(f) = (try cur.field(key)) else { return fallback }
+    if (try f.as_f64()) is .Ok(v) { return v.to_f32() }
+    if (try f.as_i64()) is .Ok(v) { return v.to_f32() }
+    fallback
+}
+
+priv fn json_i32(params: str, key: str, fallback: i32) -> i32 {
+    let b = std.bytes.of_str(params)
+    let cur = std.json.Cursor.new(b.view_of())
+    let .Ok(f) = (try cur.field(key)) else { return fallback }
+    if (try f.as_i64()) is .Ok(v) { return v.to_i32() }
+    if (try f.as_f64()) is .Ok(v) { return v.to_i32() }
+    fallback
+}
+
+priv fn json_u32(params: str, key: str, fallback: u32) -> u32 {
+    let v = json_i32(params, key, fallback.to_i32())
+    if v < 0 { 0 } else { v.to_u32() }
+}
+
+priv fn json_bool(params: str, key: str, fallback: bool) -> bool {
+    let b = std.bytes.of_str(params)
+    let cur = std.json.Cursor.new(b.view_of())
+    let .Ok(f) = (try cur.field(key)) else { return fallback }
+    if (try f.as_bool()) is .Ok(v) { return v }
+    fallback
+}
+
+priv fn json_str(params: str, key: str, fallback: str) -> str {
+    let b = std.bytes.of_str(params)
+    let cur = std.json.Cursor.new(b.view_of())
+    let .Ok(f) = (try cur.field(key)) else { return fallback.clone() }
+    if (try f.as_str()) is .Ok(v) { return v.clone() }
+    fallback.clone()
+}
+
+priv fn json_color(params: str, key: str, fallback: photo_color.Rgba8) -> photo_color.Rgba8 {
+    let raw = json_str(params, key, "")
+    if raw.is_empty() { return fallback }
+    photo_color.parse_hex(raw) ?? fallback
+}
+
+/// Ensure active layer is a pixel surface (rasterizing active fill/shape/text layer if needed) and apply `op`.
+priv fn mutate_active_pixels(mut s: Session, label: str, op: (photo_raster.Surface) -> photo_raster.Surface) -> CommandResult {
+    if s.doc.layers.is_empty() {
+        return CommandResult { ok: false, message: "Document has no layers" }
+    }
+    let idx = std.num.min(s.active_layer, s.doc.layers.len() - 1)
+    let cur_surf: photo_raster.Surface = match s.doc.layers[idx].kind {
+        .Pixel { surface } => surface.clone()
+        _ => {
+            // Rasterize current non-pixel layer or composite if it's an adjustment/group.
+            let single = photo_doc.Document {
+                name: s.doc.name.clone()
+                width: s.doc.width
+                height: s.doc.height
+                layers: [s.doc.layers[idx].clone()]
+                selection: photo_raster.SelectionMask.empty(s.doc.width, s.doc.height)
+            }
+            photo_compose.composite_document(single)
+        }
+    }
+    let next_surf = op(cur_surf.clone())
+    // Respect active selection mask when non-empty.
+    if !s.doc.selection.is_empty() {
+        let blended = cur_surf.clone()
+        for y in 0..std.num.min(blended.height, next_surf.height) {
+            for x in 0..std.num.min(blended.width, next_surf.width) {
+                let m = s.doc.selection.get(x, y)
+                if m > 0 {
+                    blended.set(x, y, photo_color.lerp_rgba8(cur_surf.get(x, y), next_surf.get(x, y), photo_color.u8_to_f32(m)))
+                }
+            }
+        }
+        s.doc.layers[idx].kind = .Pixel { surface: move blended }
+    } else {
+        s.doc.layers[idx].kind = .Pixel { surface: move next_surf }
+    }
+    s.commit(label)
+    CommandResult { ok: true, message: label.clone() }
+}
+
+/// Build structured document metadata JSON.
+pub fn document_info_json(doc: photo_doc.Document) -> str {
+    let layers: Vec<LayerInfoJson> = []
+    for l in doc.layers {
+        layers.push(LayerInfoJson {
+            id: l.id
+            name: l.name.clone()
+            kind: l.kind.type_name()
+            visible: l.visible
+            opacity: l.opacity
+            blend_mode: l.blend_mode.key()
+        })
+    }
+    std.json.encode(DocInfoJson {
+        name: doc.name.clone()
+        width: doc.width
+        height: doc.height
+        dpi: doc.dpi
+        layer_count: doc.total_layer_count()
+        layers
+    })
+}
+
+/// Execute a named command with JSON parameters against `Session`.
+pub fn execute(mut s: Session, command: str, params: str) -> CommandResult {
+    let cmd = command.trim()
+    let p = if params.trim().is_empty() { "{}" } else { params }
+    match cmd {
+        "document.new" => {
+            let w = std.num.max(1u32, json_u32(p, "width", 512))
+            let h = std.num.max(1u32, json_u32(p, "height", 512))
+            let name = json_str(p, "name", "Untitled")
+            let fill = json_color(p, "fill", photo_color.Rgba8.white())
+            s.doc = photo_doc.Document.new(name, w, h, .Some(fill))
+            s.active_layer = 0
+            s.commit("New Document")
+            CommandResult { ok: true, message: "Created ${w}x${h} document" }
+        }
+        "document.info" => CommandResult { ok: true, message: "Document info", data_json: document_info_json(s.doc) }
+        "document.resize" => {
+            let nw = std.num.max(1u32, json_u32(p, "width", s.doc.width))
+            let nh = std.num.max(1u32, json_u32(p, "height", s.doc.height))
+            let rname = std.text.ascii_lower_str(json_str(p, "resample", "bilinear"))
+            let mode: photo_raster.Resample = if rname == "nearest" { .Nearest } else if rname == "bicubic" { .Bicubic } else { .Bilinear }
+            let merged = photo_compose.composite_document(s.doc)
+            let resized = merged.resize(nw, nh, mode)
+            s.doc = photo_doc.Document.from_surface(s.doc.name.clone(), move resized)
+            s.active_layer = 0
+            s.commit("Resize ${nw}x${nh}")
+            CommandResult { ok: true, message: "Resized to ${nw}x${nh}" }
+        }
+        "document.crop" => {
+            let x = json_i32(p, "x", 0)
+            let y = json_i32(p, "y", 0)
+            let w = std.num.max(1u32, json_u32(p, "width", s.doc.width))
+            let h = std.num.max(1u32, json_u32(p, "height", s.doc.height))
+            let merged = photo_compose.composite_document(s.doc)
+            let cropped = merged.crop(photo_raster.RectI.new(x, y, w, h))
+            s.doc = photo_doc.Document.from_surface(s.doc.name.clone(), move cropped)
+            s.active_layer = 0
+            s.commit("Crop ${w}x${h}")
+            CommandResult { ok: true, message: "Cropped to ${w}x${h}" }
+        }
+        "document.rotate" => {
+            let ang = json_i32(p, "angle", 90)
+            let merged = photo_compose.composite_document(s.doc)
+            let rot = if ang == 180 || ang == -180 { merged.rotate_180() }
+                else if ang == 270 || ang == -90 { merged.rotate_90_ccw() }
+                else { merged.rotate_90_cw() }
+            s.doc = photo_doc.Document.from_surface(s.doc.name.clone(), move rot)
+            s.active_layer = 0
+            s.commit("Rotate $ang deg")
+            CommandResult { ok: true, message: "Rotated $ang deg" }
+        }
+        "document.flip" => {
+            let axis = std.text.ascii_lower_str(json_str(p, "axis", "horizontal"))
+            let merged = photo_compose.composite_document(s.doc)
+            let flipped = if axis == "vertical" || axis == "v" { merged.flip_vertical() } else { merged.flip_horizontal() }
+            s.doc = photo_doc.Document.from_surface(s.doc.name.clone(), move flipped)
+            s.active_layer = 0
+            s.commit("Flip $axis")
+            CommandResult { ok: true, message: "Flipped $axis" }
+        }
+        "document.flatten" => {
+            let merged = photo_compose.composite_document(s.doc)
+            s.doc = photo_doc.Document.from_surface(s.doc.name.clone(), move merged)
+            s.active_layer = 0
+            s.commit("Flatten Image")
+            CommandResult { ok: true, message: "Flattened image" }
+        }
+        "layer.new" => {
+            let name = json_str(p, "name", "Layer ${s.doc.layers.len() + 1}")
+            let hex = json_str(p, "color", "")
+            let surf = if !hex.is_empty() && photo_color.parse_hex(hex) is .Some(c) {
+                photo_raster.Surface.filled(s.doc.width, s.doc.height, c)
+            } else { photo_raster.Surface.new(s.doc.width, s.doc.height) }
+            let _ = s.doc.add_pixel_layer(name.clone(), move surf)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("New Layer: $name")
+            CommandResult { ok: true, message: "Added layer $name" }
+        }
+        "layer.duplicate" => {
+            let idx = json_u32(p, "index", s.active_layer.to_u32()).to_u64()
+            if s.doc.duplicate_layer(idx).is_some() {
+                s.active_layer = std.num.min(idx + 1, s.doc.layers.len() - 1)
+                s.commit("Duplicate Layer")
+                CommandResult { ok: true, message: "Duplicated layer" }
+            } else { CommandResult { ok: false, message: "Layer index out of range" } }
+        }
+        "layer.delete" => {
+            let idx = json_u32(p, "index", s.active_layer.to_u32()).to_u64()
+            if s.doc.remove_layer(idx) {
+                s.commit("Delete Layer")
+                CommandResult { ok: true, message: "Deleted layer" }
+            } else { CommandResult { ok: false, message: "Layer index out of range" } }
+        }
+        "layer.rename" => {
+            if s.doc.layers.is_empty() { return CommandResult { ok: false, message: "No layer" } }
+            let idx = std.num.min(s.active_layer, s.doc.layers.len() - 1)
+            let name = json_str(p, "name", "Layer")
+            s.doc.layers[idx].name = name.clone()
+            s.commit("Rename Layer")
+            CommandResult { ok: true, message: "Renamed layer to $name" }
+        }
+        "layer.setOpacity" => {
+            if s.doc.layers.is_empty() { return CommandResult { ok: false, message: "No layer" } }
+            let idx = std.num.min(s.active_layer, s.doc.layers.len() - 1)
+            let raw = json_f32(p, "opacity", 1.0)
+            let op = if raw > 1.0 { photo_color.clamp01(raw / 100.0) } else { photo_color.clamp01(raw) }
+            s.doc.layers[idx].opacity = op
+            s.commit("Set Opacity")
+            CommandResult { ok: true, message: "Set opacity to $op" }
+        }
+        "layer.setBlendMode" => {
+            if s.doc.layers.is_empty() { return CommandResult { ok: false, message: "No layer" } }
+            let idx = std.num.min(s.active_layer, s.doc.layers.len() - 1)
+            let mstr = json_str(p, "mode", "normal")
+            let .Some(bm) = photo_color.parse_blend(mstr) else {
+                return CommandResult { ok: false, message: "Unknown blend mode: $mstr" }
+            }
+            s.doc.layers[idx].blend_mode = bm
+            s.commit("Blend Mode: ${bm.label()}")
+            CommandResult { ok: true, message: "Set blend mode to ${bm.label()}" }
+        }
+        "layer.setVisible" => {
+            if s.doc.layers.is_empty() { return CommandResult { ok: false, message: "No layer" } }
+            let idx = std.num.min(s.active_layer, s.doc.layers.len() - 1)
+            let v = json_bool(p, "visible", !s.doc.layers[idx].visible)
+            s.doc.layers[idx].visible = v
+            s.commit("Toggle Visibility")
+            CommandResult { ok: true, message: "Updated visibility" }
+        }
+        "layer.move" => {
+            let from_i = json_u32(p, "from", s.active_layer.to_u32()).to_u64()
+            let to_i = json_u32(p, "to", 0).to_u64()
+            if s.doc.move_layer(from_i, to_i) {
+                s.active_layer = to_i
+                s.commit("Reorder Layer")
+                CommandResult { ok: true, message: "Moved layer $from_i -> $to_i" }
+            } else { CommandResult { ok: false, message: "Cannot move layer" } }
+        }
+        "layer.newFillLayer.solid" => {
+            let name = json_str(p, "name", "Color Fill")
+            let c = json_color(p, "color", s.fg_color)
+            let _ = s.doc.add_fill_layer(name.clone(), .Solid { color: c })
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Add Solid Fill")
+            CommandResult { ok: true, message: "Added solid fill $name" }
+        }
+        "layer.newFillLayer.gradient" => {
+            let name = json_str(p, "name", "Gradient Fill")
+            let c0 = json_color(p, "from", s.fg_color)
+            let c1 = json_color(p, "to", s.bg_color)
+            let ang = json_f32(p, "angle", 90.0)
+            let g = photo_doc.GradientFill {
+                style: .Linear
+                angle_deg: ang
+                stops: [
+                    photo_doc.GradientStop { position: 0.0, color: c0 },
+                    photo_doc.GradientStop { position: 1.0, color: c1 },
+                ]
+            }
+            let _ = s.doc.add_fill_layer(name.clone(), .Gradient { gradient: move g })
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Add Gradient Fill")
+            CommandResult { ok: true, message: "Added gradient fill $name" }
+        }
+        "layer.newShapeLayer.rect" => {
+            let x = json_f32(p, "x", 20.0)
+            let y = json_f32(p, "y", 20.0)
+            let w = json_f32(p, "w", 120.0)
+            let h = json_f32(p, "h", 80.0)
+            let radius = json_f32(p, "radius", 0.0)
+            let fill = json_color(p, "fill", s.fg_color)
+            let sw = json_f32(p, "stroke_width", 0.0)
+            let sc: Option<photo_color.Rgba8> = if sw > 0.0 { .Some(json_color(p, "stroke", photo_color.Rgba8.white())) } else { .None }
+            let sh = photo_doc.VectorShape {
+                kind: .Rect { x, y, w, h, radius }
+                fill: .Some(.Solid { color: fill })
+                stroke_color: sc
+                stroke_width: sw
+            }
+            let _ = s.doc.add_shape_layer(json_str(p, "name", "Rectangle"), move sh)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Add Rectangle Shape")
+            CommandResult { ok: true, message: "Added rectangle shape" }
+        }
+        "layer.newShapeLayer.ellipse" => {
+            let cx = json_f32(p, "cx", s.doc.width.to_f32() * 0.5)
+            let cy = json_f32(p, "cy", s.doc.height.to_f32() * 0.5)
+            let rx = json_f32(p, "rx", 60.0)
+            let ry = json_f32(p, "ry", 60.0)
+            let fill = json_color(p, "fill", s.fg_color)
+            let sw = json_f32(p, "stroke_width", 0.0)
+            let sc: Option<photo_color.Rgba8> = if sw > 0.0 { .Some(json_color(p, "stroke", photo_color.Rgba8.white())) } else { .None }
+            let sh = photo_doc.VectorShape {
+                kind: .Ellipse { cx, cy, rx, ry }
+                fill: .Some(.Solid { color: fill })
+                stroke_color: sc
+                stroke_width: sw
+            }
+            let _ = s.doc.add_shape_layer(json_str(p, "name", "Ellipse"), move sh)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Add Ellipse Shape")
+            CommandResult { ok: true, message: "Added ellipse shape" }
+        }
+        "layer.newTextLayer" => {
+            let text = json_str(p, "text", "BLOOD PHOTO")
+            let x = json_f32(p, "x", 24.0)
+            let y = json_f32(p, "y", 24.0)
+            let size = json_f32(p, "size", 28.0)
+            let col = json_color(p, "color", photo_color.Rgba8.white())
+            let bold = json_bool(p, "bold", true)
+            let _ = s.doc.add_text_layer(text.clone(), photo_doc.TextLayerData { text, x, y, font_size: size, color: col, bold })
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Add Type Layer")
+            CommandResult { ok: true, message: "Added type layer" }
+        }
+        "layer.newAdjustmentLayer.brightnessContrast" => {
+            let adj = photo_doc.Adjustment.BrightnessContrast {
+                brightness: json_f32(p, "brightness", 0.0)
+                contrast: json_f32(p, "contrast", 0.0)
+            }
+            let _ = s.doc.add_adjustment_layer("Brightness/Contrast", move adj)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Brightness/Contrast")
+            CommandResult { ok: true, message: "Added Brightness/Contrast layer" }
+        }
+        "layer.newAdjustmentLayer.levels" => {
+            let adj = photo_doc.Adjustment.Levels {
+                master: photo_doc.LevelsChannel {
+                    in_black: json_f32(p, "in_black", 0.0)
+                    in_white: json_f32(p, "in_white", 1.0)
+                    gamma: json_f32(p, "gamma", 1.0)
+                    out_black: json_f32(p, "out_black", 0.0)
+                    out_white: json_f32(p, "out_white", 1.0)
+                }
+            }
+            let _ = s.doc.add_adjustment_layer("Levels", move adj)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Levels")
+            CommandResult { ok: true, message: "Added Levels layer" }
+        }
+        "layer.newAdjustmentLayer.curves" => {
+            let lift = photo_color.clamp01(json_f32(p, "lift", 0.0))
+            let mid = photo_color.clamp01(json_f32(p, "mid", 0.5))
+            let gain = photo_color.clamp01(json_f32(p, "gain", 1.0))
+            let adj = photo_doc.Adjustment.Curves {
+                master: [
+                    photo_doc.CurvePoint { input: 0.0, output: lift },
+                    photo_doc.CurvePoint { input: 0.5, output: mid },
+                    photo_doc.CurvePoint { input: 1.0, output: gain },
+                ]
+            }
+            let _ = s.doc.add_adjustment_layer("Curves", move adj)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Curves")
+            CommandResult { ok: true, message: "Added Curves layer" }
+        }
+        "layer.newAdjustmentLayer.exposure" => {
+            let adj = photo_doc.Adjustment.Exposure {
+                exposure: json_f32(p, "exposure", 0.0)
+                offset: json_f32(p, "offset", 0.0)
+                gamma: json_f32(p, "gamma", 1.0)
+            }
+            let _ = s.doc.add_adjustment_layer("Exposure", move adj)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Exposure")
+            CommandResult { ok: true, message: "Added Exposure layer" }
+        }
+        "layer.newAdjustmentLayer.vibrance" => {
+            let adj = photo_doc.Adjustment.Vibrance {
+                vibrance: json_f32(p, "vibrance", 25.0)
+                saturation: json_f32(p, "saturation", 0.0)
+                temperature: json_f32(p, "temperature", 0.0)
+                tint: json_f32(p, "tint", 0.0)
+            }
+            let _ = s.doc.add_adjustment_layer("Vibrance", move adj)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Vibrance")
+            CommandResult { ok: true, message: "Added Vibrance layer" }
+        }
+        "layer.newAdjustmentLayer.hueSaturation" => {
+            let adj = photo_doc.Adjustment.HueSaturation {
+                hue: json_f32(p, "hue", 0.0)
+                saturation: json_f32(p, "saturation", 0.0)
+                lightness: json_f32(p, "lightness", 0.0)
+                colorize: json_bool(p, "colorize", false)
+            }
+            let _ = s.doc.add_adjustment_layer("Hue/Saturation", move adj)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Hue/Saturation")
+            CommandResult { ok: true, message: "Added Hue/Saturation layer" }
+        }
+        "layer.newAdjustmentLayer.blackAndWhite" => {
+            let adj = photo_doc.Adjustment.BlackAndWhite {
+                reds: json_f32(p, "reds", 40.0)
+                greens: json_f32(p, "greens", 40.0)
+                blues: json_f32(p, "blues", 20.0)
+            }
+            let _ = s.doc.add_adjustment_layer("Black & White", move adj)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Black & White")
+            CommandResult { ok: true, message: "Added Black & White layer" }
+        }
+        "layer.newAdjustmentLayer.photoFilter" => {
+            let adj = photo_doc.Adjustment.PhotoFilter {
+                color: json_color(p, "color", photo_color.Rgba8.rgb(236, 138, 0))
+                density: json_f32(p, "density", 25.0)
+            }
+            let _ = s.doc.add_adjustment_layer("Photo Filter", move adj)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Photo Filter")
+            CommandResult { ok: true, message: "Added Photo Filter layer" }
+        }
+        "layer.newAdjustmentLayer.invert" => {
+            let _ = s.doc.add_adjustment_layer("Invert", .Invert)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Invert")
+            CommandResult { ok: true, message: "Added Invert layer" }
+        }
+        "layer.newAdjustmentLayer.posterize" => {
+            let lvl = std.num.clamp(json_u32(p, "levels", 4), 2u32, 255u32).to_u8()
+            let _ = s.doc.add_adjustment_layer("Posterize", .Posterize { levels: lvl })
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Posterize")
+            CommandResult { ok: true, message: "Added Posterize layer" }
+        }
+        "layer.newAdjustmentLayer.threshold" => {
+            let lvl = std.num.clamp(json_u32(p, "level", 128), 0u32, 255u32).to_u8()
+            let _ = s.doc.add_adjustment_layer("Threshold", .Threshold { level: lvl })
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Threshold")
+            CommandResult { ok: true, message: "Added Threshold layer" }
+        }
+        "layer.setStyle.dropShadow" => {
+            if s.doc.layers.is_empty() { return CommandResult { ok: false, message: "No layer" } }
+            let idx = std.num.min(s.active_layer, s.doc.layers.len() - 1)
+            s.doc.layers[idx].styles.drop_shadow = photo_doc.DropShadowEffect {
+                enabled: true
+                distance: json_f32(p, "distance", 8.0)
+                blur_radius: json_f32(p, "blur", 8.0)
+                opacity: photo_color.clamp01(json_f32(p, "opacity", 0.65))
+                angle_deg: json_f32(p, "angle", 120.0)
+            }
+            s.commit("Drop Shadow")
+            CommandResult { ok: true, message: "Applied Drop Shadow" }
+        }
+        "layer.setStyle.outerGlow" => {
+            if s.doc.layers.is_empty() { return CommandResult { ok: false, message: "No layer" } }
+            let idx = std.num.min(s.active_layer, s.doc.layers.len() - 1)
+            s.doc.layers[idx].styles.outer_glow = photo_doc.GlowEffect {
+                enabled: true
+                color: json_color(p, "color", photo_color.Rgba8.rgb(255, 220, 130))
+                blur_radius: json_f32(p, "blur", 10.0)
+                opacity: photo_color.clamp01(json_f32(p, "opacity", 0.75))
+            }
+            s.commit("Outer Glow")
+            CommandResult { ok: true, message: "Applied Outer Glow" }
+        }
+        "layer.setStyle.stroke" => {
+            if s.doc.layers.is_empty() { return CommandResult { ok: false, message: "No layer" } }
+            let idx = std.num.min(s.active_layer, s.doc.layers.len() - 1)
+            s.doc.layers[idx].styles.stroke = photo_doc.StrokeEffect {
+                enabled: true
+                color: json_color(p, "color", photo_color.Rgba8.white())
+                size: json_f32(p, "size", 2.0)
+                opacity: photo_color.clamp01(json_f32(p, "opacity", 1.0))
+            }
+            s.commit("Stroke Style")
+            CommandResult { ok: true, message: "Applied Stroke style" }
+        }
+        "adjust.autoContrast" => mutate_active_pixels(mut s, "Auto Contrast") { surf => let out = surf.clone(); photo_compose.auto_contrast(mut out); out }
+        "adjust.autoTone" => mutate_active_pixels(mut s, "Auto Tone") { surf => let out = surf.clone(); photo_compose.auto_tone(mut out); out }
+        "adjust.equalize" => mutate_active_pixels(mut s, "Equalize") { surf => let out = surf.clone(); photo_compose.equalize(mut out); out }
+        "filter.blur.gaussian" => {
+            let r = json_f32(p, "radius", 4.0)
+            mutate_active_pixels(mut s, "Gaussian Blur") { surf => photo_compose.filter_gaussian_blur(surf, r) }
+        }
+        "filter.blur.box" => {
+            let r = json_u32(p, "radius", 3)
+            mutate_active_pixels(mut s, "Box Blur") { surf => photo_compose.box_blur_pass(surf, r) }
+        }
+        "filter.blur.motion" => {
+            let ang = json_f32(p, "angle", 0.0)
+            let dist = json_u32(p, "distance", 8)
+            mutate_active_pixels(mut s, "Motion Blur") { surf => photo_compose.filter_motion_blur(surf, ang, dist) }
+        }
+        "filter.sharpen.unsharpMask" => {
+            let amt = json_f32(p, "amount", 100.0)
+            let rad = json_f32(p, "radius", 2.0)
+            let thr = std.num.min(json_u32(p, "threshold", 0), 255u32).to_u8()
+            mutate_active_pixels(mut s, "Unsharp Mask") { surf => photo_compose.filter_unsharp_mask(surf, amt, rad, thr) }
+        }
+        "filter.other.highPass" => {
+            let r = json_f32(p, "radius", 4.0)
+            mutate_active_pixels(mut s, "High Pass") { surf => photo_compose.filter_high_pass(surf, r) }
+        }
+        "filter.stylize.findEdges" => mutate_active_pixels(mut s, "Find Edges") { surf => photo_compose.filter_find_edges(surf) }
+        "filter.stylize.emboss" => {
+            let ang = json_f32(p, "angle", 135.0)
+            let ht = json_f32(p, "height", 2.0)
+            let amt = json_f32(p, "amount", 100.0)
+            mutate_active_pixels(mut s, "Emboss") { surf => photo_compose.filter_emboss(surf, ang, ht, amt) }
+        }
+        "filter.pixelate.mosaic" => {
+            let cell = json_u32(p, "cell_size", 8)
+            mutate_active_pixels(mut s, "Mosaic") { surf => photo_compose.filter_pixelate(surf, cell) }
+        }
+        "filter.noise.add" => {
+            let amt = json_f32(p, "amount", 12.0)
+            let mono = json_bool(p, "monochrome", true)
+            let seed = json_u32(p, "seed", 1)
+            mutate_active_pixels(mut s, "Add Noise") { surf => photo_compose.filter_add_noise(surf, amt, mono, seed) }
+        }
+        "filter.lens.vignette" => {
+            let st = json_f32(p, "strength", 0.5)
+            let mp = json_f32(p, "midpoint", 0.35)
+            mutate_active_pixels(mut s, "Vignette") { surf => photo_compose.filter_vignette(surf, st, mp) }
+        }
+        "filter.distort.twirl" => {
+            let ang = json_f32(p, "angle", 120.0)
+            mutate_active_pixels(mut s, "Twirl") { surf => photo_compose.filter_twirl(surf, ang) }
+        }
+        "filter.distort.wave" => {
+            let amp = json_f32(p, "amplitude", 6.0)
+            let wl = json_f32(p, "wavelength", 24.0)
+            mutate_active_pixels(mut s, "Wave") { surf => photo_compose.filter_wave(surf, amp, wl) }
+        }
+        "filter.lens.chromaticAberration" => {
+            let sh = json_f32(p, "shift", 4.0)
+            mutate_active_pixels(mut s, "Chromatic Aberration") { surf => photo_compose.filter_chromatic_aberration(surf, sh) }
+        }
+        "filter.render.clouds" => {
+            let sc = json_f32(p, "scale", 32.0)
+            let seed = json_u32(p, "seed", 1)
+            let fg = s.fg_color
+            let bg = s.bg_color
+            mutate_active_pixels(mut s, "Render Clouds") { surf => photo_compose.render_clouds(surf.width, surf.height, fg, bg, sc, seed) }
+        }
+        "select.rect" => {
+            let r = photo_raster.RectI.new(json_i32(p, "x", 0), json_i32(p, "y", 0), json_u32(p, "width", s.doc.width / 2), json_u32(p, "height", s.doc.height / 2))
+            s.doc.selection.select_rect(r, .Replace)
+            s.commit("Rect Selection")
+            CommandResult { ok: true, message: "Selected rectangle" }
+        }
+        "select.ellipse" => {
+            let r = photo_raster.RectI.new(json_i32(p, "x", 0), json_i32(p, "y", 0), json_u32(p, "width", s.doc.width / 2), json_u32(p, "height", s.doc.height / 2))
+            s.doc.selection.select_ellipse(r, .Replace)
+            s.commit("Ellipse Selection")
+            CommandResult { ok: true, message: "Selected ellipse" }
+        }
+        "select.all" => {
+            s.doc.selection = photo_raster.SelectionMask.all(s.doc.width, s.doc.height)
+            s.commit("Select All")
+            CommandResult { ok: true, message: "Selected all" }
+        }
+        "select.none" => {
+            s.doc.selection.clear()
+            s.commit("Deselect")
+            CommandResult { ok: true, message: "Cleared selection" }
+        }
+        "select.invert" => {
+            s.doc.selection.invert()
+            s.commit("Invert Selection")
+            CommandResult { ok: true, message: "Inverted selection" }
+        }
+        "select.feather" => {
+            s.doc.selection.feather(json_u32(p, "radius", 4))
+            s.commit("Feather Selection")
+            CommandResult { ok: true, message: "Feathered selection" }
+        }
+        "paint.stroke" => {
+            let x0 = json_f32(p, "x0", 0.0)
+            let y0 = json_f32(p, "y0", 0.0)
+            let x1 = json_f32(p, "x1", 32.0)
+            let y1 = json_f32(p, "y1", 32.0)
+            let br = photo_compose.BrushSpec {
+                radius: json_f32(p, "radius", s.brush.radius)
+                hardness: json_f32(p, "hardness", s.brush.hardness)
+                color: json_color(p, "color", s.fg_color)
+                opacity: json_f32(p, "opacity", 1.0)
+            }
+            mutate_active_pixels(mut s, "Brush Stroke") { surf =>
+                let out = surf.clone()
+                let pts: Vec<photo_raster.PointF> = [photo_raster.PointF { x: x0, y: y0 }, photo_raster.PointF { x: x1, y: y1 }]
+                photo_compose.paint_stroke(mut out, pts.view_of(), br, .None)
+                out
+            }
+        }
+        "history.undo" => if s.undo() { CommandResult { ok: true, message: "Undone" } } else { CommandResult { ok: false, message: "Nothing to undo" } }
+        "history.redo" => if s.redo() { CommandResult { ok: true, message: "Redone" } } else { CommandResult { ok: false, message: "Nothing to redo" } }
+        "histogram.compute" => {
+            let h = photo_compose.composite_document(s.doc).histogram()
+            CommandResult { ok: true, message: "Computed histogram", data_json: std.json.encode(h) }
+        }
+        _ => CommandResult { ok: false, message: "Unknown command: $cmd" }
+    }
+}
+
+/// Run a sequence of `ActionStep`s, stopping on first failure.
+pub fn run_actions(mut s: Session, steps: [ActionStep]) -> Vec<CommandResult> {
+    let results: Vec<CommandResult> = []
+    for st in steps {
+        let r = execute(mut s, st.command, st.params)
+        let ok = r.ok
+        results.push(r)
+        if !ok { break }
+    }
+    results
+}

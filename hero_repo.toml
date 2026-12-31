@@ -1,0 +1,29 @@
+# hero_repo.toml — blood_photo
+
+name              = "blood_photo"
+display           = "Blood Photo"
+description       = "Native raster photo editor and headless imaging engine in Blood (port of PhotoCraft)."
+status            = "construction"
+forge_org         = "blood_code"
+forge_repo        = "blood_photo"
+forge_repo_branch = "development"
+
+services = []
+
+[[content]]
+name         = "blood_photo_docs"
+path         = "docs"
+display      = "Blood Photo Docs"
+description  = "Documentation collection for blood_photo."
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_photo_manual"
+path         = "docs/blood_photo_manual"
+display      = "Blood Photo Manual"
+description  = "Engineering and user manual for Blood Photo (hphoto): architecture, compositing, adjustments, filters, formats, CLI, and desktop UI."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []

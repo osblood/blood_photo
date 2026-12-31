@@ -1,0 +1,367 @@
+/// RGBA8 pixel surface with resizing, rotation, flips, cropping, affine warps, and histograms.
+namespace photo_raster
+
+/// Resampling kernel for image resize and transforms.
+@derive(Copy, Eq, std.Json)
+pub enum Resample {
+    Nearest
+    Bilinear
+    Bicubic
+}
+
+/// Straight-alpha RGBA8 raster pixel surface.
+pub struct Surface {
+    pub width: u32
+    pub height: u32
+    pub data: Vec<u8>
+}
+
+/// Per-channel 256-bin histogram and summary statistics.
+@derive(std.Json)
+pub struct Histogram {
+    pub red: Vec<u64>
+    pub green: Vec<u64>
+    pub blue: Vec<u64>
+    pub luma: Vec<u64>
+    pub pixel_count: u64
+    pub mean_luma: f32
+    pub median_luma: u8
+    pub std_dev_luma: f32
+}
+
+pub fn Surface.new(width: u32, height: u32) -> Surface {
+    let n = width.to_u64() * height.to_u64() * 4u64
+    Surface { width, height, data: Vec.filled<u8>(n, 0u8) }
+}
+
+pub fn Surface.filled(width: u32, height: u32, c: photo_color.Rgba8) -> Surface {
+    let s = Surface.new(width, height)
+    s.fill(c)
+    s
+}
+
+pub fn Surface.from_rgba(width: u32, height: u32, move data: Vec<u8>) -> Option<Surface> {
+    if data.len() != width.to_u64() * height.to_u64() * 4u64 { return .None }
+    .Some(Surface { width, height, data: move data })
+}
+
+pub fn Surface.is_empty(s: Surface) -> bool { s.width == 0 || s.height == 0 }
+
+pub fn Surface.fill(mut s: Surface, c: photo_color.Rgba8) {
+    let total = s.width.to_u64() * s.height.to_u64()
+    for i in 0..total {
+        let off = i * 4
+        s.data[off] = c.r
+        s.data[off + 1] = c.g
+        s.data[off + 2] = c.b
+        s.data[off + 3] = c.a
+    }
+}
+
+pub fn Surface.get(s: Surface, x: u32, y: u32) -> photo_color.Rgba8 {
+    if x >= s.width || y >= s.height { return photo_color.Rgba8.clear() }
+    let off = (y.to_u64() * s.width.to_u64() + x.to_u64()) * 4
+    photo_color.Rgba8 { r: s.data[off], g: s.data[off + 1], b: s.data[off + 2], a: s.data[off + 3] }
+}
+
+pub fn Surface.set(mut s: Surface, x: u32, y: u32, c: photo_color.Rgba8) {
+    if x >= s.width || y >= s.height { return }
+    let off = (y.to_u64() * s.width.to_u64() + x.to_u64()) * 4
+    s.data[off] = c.r
+    s.data[off + 1] = c.g
+    s.data[off + 2] = c.b
+    s.data[off + 3] = c.a
+}
+
+pub fn Surface.blend_at(mut s: Surface, x: u32, y: u32, src: photo_color.Rgba8, mode: photo_color.BlendMode, opacity: f32) {
+    if x >= s.width || y >= s.height { return }
+    let dst = s.get(x, y)
+    s.set(x, y, photo_color.composite_pixel(dst, src, mode, opacity, x, y))
+}
+
+/// Draw a checkerboard transparency backdrop (classic Photoshop style).
+pub fn Surface.checkerboard(width: u32, height: u32, cell: u32, light: photo_color.Rgba8, dark: photo_color.Rgba8) -> Surface {
+    let s = Surface.new(width, height)
+    let sz = std.num.max(cell, 1u32)
+    for y in 0..height {
+        for x in 0..width {
+            let even = ((x / sz) + (y / sz)) % 2 == 0
+            s.set(x, y, if even { light } else { dark })
+        }
+    }
+    s
+}
+
+/// Copy `src` onto `dst` at `(ox, oy)` using Porter-Duff `mode` and `opacity`.
+pub fn Surface.blit(mut dst: Surface, src: Surface, ox: i32, oy: i32, mode: photo_color.BlendMode, opacity: f32) {
+    let x0 = std.num.max(0, ox)
+    let y0 = std.num.max(0, oy)
+    let x1 = std.num.min(dst.width.to_i32(), ox + src.width.to_i32())
+    let y1 = std.num.min(dst.height.to_i32(), oy + src.height.to_i32())
+    if x1 <= x0 || y1 <= y0 { return }
+    let y = y0
+    while y < y1 {
+        let sy = (y - oy).to_u32()
+        let x = x0
+        while x < x1 {
+            let sx = (x - ox).to_u32()
+            let sp = src.get(sx, sy)
+            if sp.a > 0 {
+                let ux = x.to_u32()
+                let uy = y.to_u32()
+                let dp = dst.get(ux, uy)
+                dst.set(ux, uy, photo_color.composite_pixel(dp, sp, mode, opacity, ux, uy))
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// Extract a rectangular sub-region, padding out-of-bounds pixels with transparency.
+pub fn Surface.crop(s: Surface, r: RectI) -> Surface {
+    let out = Surface.new(r.w, r.h)
+    for y in 0..r.h {
+        let sy = r.y + y.to_i32()
+        if sy < 0 || sy >= s.height.to_i32() { continue }
+        for x in 0..r.w {
+            let sx = r.x + x.to_i32()
+            if sx < 0 || sx >= s.width.to_i32() { continue }
+            out.set(x, y, s.get(sx.to_u32(), sy.to_u32()))
+        }
+    }
+    out
+}
+
+/// Resize canvas keeping pixels anchored at `(anchor_x, anchor_y)` offset, filling new space with `fill_color`.
+pub fn Surface.resize_canvas(s: Surface, new_w: u32, new_h: u32, offset_x: i32, offset_y: i32, fill_color: photo_color.Rgba8) -> Surface {
+    let out = Surface.filled(new_w, new_h, fill_color)
+    for y in 0..s.height {
+        let dy = y.to_i32() + offset_y
+        if dy < 0 || dy >= new_h.to_i32() { continue }
+        for x in 0..s.width {
+            let dx = x.to_i32() + offset_x
+            if dx < 0 || dx >= new_w.to_i32() { continue }
+            out.set(dx.to_u32(), dy.to_u32(), s.get(x, y))
+        }
+    }
+    out
+}
+
+/// Sample surface with bilinear interpolation at floating-point pixel coordinates.
+pub fn Surface.sample_bilinear(s: Surface, fx: f32, fy: f32) -> photo_color.Rgba8 {
+    if s.is_empty() { return photo_color.Rgba8.clear() }
+    let x0 = std.f32.floor(fx).to_i32()
+    let y0 = std.f32.floor(fy).to_i32()
+    let tx = fx - x0.to_f32()
+    let ty = fy - y0.to_f32()
+    let max_x = s.width.to_i32() - 1
+    let max_y = s.height.to_i32() - 1
+    let cx0 = std.num.clamp(x0, 0, max_x).to_u32()
+    let cx1 = std.num.clamp(x0 + 1, 0, max_x).to_u32()
+    let cy0 = std.num.clamp(y0, 0, max_y).to_u32()
+    let cy1 = std.num.clamp(y0 + 1, 0, max_y).to_u32()
+    let c00 = s.get(cx0, cy0)
+    let c10 = s.get(cx1, cy0)
+    let c01 = s.get(cx0, cy1)
+    let c11 = s.get(cx1, cy1)
+    let top = photo_color.lerp_rgba8(c00, c10, tx)
+    let bot = photo_color.lerp_rgba8(c01, c11, tx)
+    photo_color.lerp_rgba8(top, bot, ty)
+}
+
+priv fn cubic_weight(x: f32) -> f32 {
+    let ax = x.abs()
+    if ax < 1.0 {
+        (1.5 * ax - 2.5) * ax * ax + 1.0
+    } else if ax < 2.0 {
+        ((-0.5 * ax + 2.5) * ax - 4.0) * ax + 2.0
+    } else {
+        0.0
+    }
+}
+
+/// Sample surface with Catmull-Rom bicubic interpolation.
+pub fn Surface.sample_bicubic(s: Surface, fx: f32, fy: f32) -> photo_color.Rgba8 {
+    if s.is_empty() { return photo_color.Rgba8.clear() }
+    let ix = std.f32.floor(fx).to_i32()
+    let iy = std.f32.floor(fy).to_i32()
+    let dx = fx - ix.to_f32()
+    let dy = fy - iy.to_f32()
+    let max_x = s.width.to_i32() - 1
+    let max_y = s.height.to_i32() - 1
+    let (acc_r, acc_g, acc_b, acc_a): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    let wy_i: i32 = -1
+    while wy_i <= 2 {
+        let wy = cubic_weight(dy - wy_i.to_f32())
+        let cy = std.num.clamp(iy + wy_i, 0, max_y).to_u32()
+        let wx_i: i32 = -1
+        while wx_i <= 2 {
+            let w = wy * cubic_weight(dx - wx_i.to_f32())
+            let cx = std.num.clamp(ix + wx_i, 0, max_x).to_u32()
+            let p = s.get(cx, cy)
+            acc_r += photo_color.u8_to_f32(p.r) * w
+            acc_g += photo_color.u8_to_f32(p.g) * w
+            acc_b += photo_color.u8_to_f32(p.b) * w
+            acc_a += photo_color.u8_to_f32(p.a) * w
+            wx_i += 1
+        }
+        wy_i += 1
+    }
+    photo_color.Rgba8 {
+        r: photo_color.f32_to_u8(acc_r)
+        g: photo_color.f32_to_u8(acc_g)
+        b: photo_color.f32_to_u8(acc_b)
+        a: photo_color.f32_to_u8(acc_a)
+    }
+}
+
+/// Resample surface to `(new_w, new_h)` with the chosen kernel.
+pub fn Surface.resize(s: Surface, new_w: u32, new_h: u32, mode: Resample) -> Surface {
+    let out = Surface.new(new_w, new_h)
+    if s.is_empty() || new_w == 0 || new_h == 0 { return out }
+    let sx = s.width.to_f32() / new_w.to_f32()
+    let sy = s.height.to_f32() / new_h.to_f32()
+    for y in 0..new_h {
+        let fy = (y.to_f32() + 0.5) * sy - 0.5
+        for x in 0..new_w {
+            let fx = (x.to_f32() + 0.5) * sx - 0.5
+            let px = match mode {
+                .Nearest => {
+                    let ix = std.num.clamp(std.f32.floor(fx + 0.5).to_i32(), 0, s.width.to_i32() - 1).to_u32()
+                    let iy = std.num.clamp(std.f32.floor(fy + 0.5).to_i32(), 0, s.height.to_i32() - 1).to_u32()
+                    s.get(ix, iy)
+                }
+                .Bilinear => s.sample_bilinear(fx, fy)
+                .Bicubic => s.sample_bicubic(fx, fy)
+            }
+            out.set(x, y, px)
+        }
+    }
+    out
+}
+
+pub fn Surface.flip_horizontal(s: Surface) -> Surface {
+    let out = Surface.new(s.width, s.height)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            out.set(s.width - 1 - x, y, s.get(x, y))
+        }
+    }
+    out
+}
+
+pub fn Surface.flip_vertical(s: Surface) -> Surface {
+    let out = Surface.new(s.width, s.height)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            out.set(x, s.height - 1 - y, s.get(x, y))
+        }
+    }
+    out
+}
+
+/// Rotate 90 degrees clockwise.
+pub fn Surface.rotate_90_cw(s: Surface) -> Surface {
+    let out = Surface.new(s.height, s.width)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            out.set(s.height - 1 - y, x, s.get(x, y))
+        }
+    }
+    out
+}
+
+/// Rotate 90 degrees counter-clockwise.
+pub fn Surface.rotate_90_ccw(s: Surface) -> Surface {
+    let out = Surface.new(s.height, s.width)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            out.set(y, s.width - 1 - x, s.get(x, y))
+        }
+    }
+    out
+}
+
+/// Rotate 180 degrees.
+pub fn Surface.rotate_180(s: Surface) -> Surface {
+    let out = Surface.new(s.width, s.height)
+    for y in 0..s.height {
+        for x in 0..s.width {
+            out.set(s.width - 1 - x, s.height - 1 - y, s.get(x, y))
+        }
+    }
+    out
+}
+
+/// Warp surface by an affine transform into a `(out_w, out_h)` target surface.
+pub fn Surface.warp_affine(s: Surface, out_w: u32, out_h: u32, xform: Affine2D) -> Surface {
+    let out = Surface.new(out_w, out_h)
+    let .Some(inv) = xform.invert() else { return out }
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let p = inv.apply(PointF { x: x.to_f32() + 0.5, y: y.to_f32() + 0.5 })
+            if p.x >= 0.0 && p.x < s.width.to_f32() && p.y >= 0.0 && p.y < s.height.to_f32() {
+                out.set(x, y, s.sample_bilinear(p.x - 0.5, p.y - 0.5))
+            }
+        }
+    }
+    out
+}
+
+/// Compute RGB and luma histograms with mean, median, and standard deviation.
+pub fn Surface.histogram(s: Surface) -> Histogram {
+    let red = Vec.filled<u64>(256, 0u64)
+    let green = Vec.filled<u64>(256, 0u64)
+    let blue = Vec.filled<u64>(256, 0u64)
+    let luma = Vec.filled<u64>(256, 0u64)
+    let count: u64 = 0
+    let sum_l: f64 = 0.0
+    let sum_l2: f64 = 0.0
+    let total = s.width.to_u64() * s.height.to_u64()
+    for i in 0..total {
+        let off = i * 4
+        let a = s.data[off + 3]
+        if a == 0 { continue }
+        let r = s.data[off]
+        let g = s.data[off + 1]
+        let b = s.data[off + 2]
+        let l = photo_color.f32_to_u8(photo_color.luma_709(
+            photo_color.u8_to_f32(r),
+            photo_color.u8_to_f32(g),
+            photo_color.u8_to_f32(b),
+        ))
+        red[r.to_u64()] += 1
+        green[g.to_u64()] += 1
+        blue[b.to_u64()] += 1
+        luma[l.to_u64()] += 1
+        let lf = l.to_f64()
+        sum_l += lf
+        sum_l2 += lf * lf
+        count += 1
+    }
+    let mean: f32 = if count > 0 { (sum_l / count.to_f64()).to_f32() } else { 0.0 }
+    let variance: f64 = if count > 0 {
+        let m = sum_l / count.to_f64()
+        std.f64.max(0.0, sum_l2 / count.to_f64() - m * m)
+    } else { 0.0 }
+    let median: u8 = 0
+    if count > 0 {
+        let half = count / 2
+        let acc: u64 = 0
+        for bin in 0..256u64 {
+            acc += luma[bin]
+            if acc >= half {
+                median = bin.to_u8()
+                break
+            }
+        }
+    }
+    Histogram {
+        red, green, blue, luma,
+        pixel_count: count,
+        mean_luma: mean,
+        median_luma: median,
+        std_dev_luma: variance.sqrt().to_f32(),
+    }
+}

@@ -1,0 +1,25 @@
+/// `hphoto`: native GPU photo editor desktop app (PoraUI) and headless imaging CLI.
+Package {
+    name: "hphoto"
+    entry: "hphoto.main"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "photo_color", source: .Path { path: "../lib/photo_color" } }
+        Dep { name: "photo_raster", source: .Path { path: "../lib/photo_raster" } }
+        Dep { name: "photo_doc", source: .Path { path: "../lib/photo_doc" } }
+        Dep { name: "photo_compose", source: .Path { path: "../lib/photo_compose" } }
+        Dep { name: "photo_io", source: .Path { path: "../lib/photo_io" }, caps: [.Fs] }
+        Dep { name: "photo_engine", source: .Path { path: "../lib/photo_engine" }, caps: [.Fs] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "poraui.core" }
+        Dep { name: "poraui.theme" }
+        Dep { name: "poraui" }
+        Dep { name: "poraui.scene" }
+        Dep { name: "poraui.capture", allow_ffi: true, caps: [.Env, .Fs, .Process, .Stdio] }
+        Dep { name: "rpcbin" }
+        Dep { name: "command_line" }
+        Dep { name: "ui_debug_api" }
+        Dep { name: "ui_debug", allow_ffi: true }
+    ]
+}

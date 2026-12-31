@@ -1,0 +1,252 @@
+/// Selection masks: rectangular & elliptical marquees, lasso polygons, magic wand, feather/expand/contract/invert.
+namespace photo_raster
+
+/// Selection combination mode.
+@derive(Copy, Eq, std.Json)
+pub enum SelectionOp {
+    Replace
+    Add
+    Subtract
+    Intersect
+}
+
+/// 8-bit coverage mask (`0` = unselected, `255` = fully selected).
+pub struct SelectionMask {
+    pub width: u32
+    pub height: u32
+    pub data: Vec<u8>
+}
+
+pub fn SelectionMask.empty(width: u32, height: u32) -> SelectionMask {
+    SelectionMask { width, height, data: Vec.filled<u8>(width.to_u64() * height.to_u64(), 0u8) }
+}
+
+pub fn SelectionMask.all(width: u32, height: u32) -> SelectionMask {
+    SelectionMask { width, height, data: Vec.filled<u8>(width.to_u64() * height.to_u64(), 255u8) }
+}
+
+pub fn SelectionMask.get(m: SelectionMask, x: u32, y: u32) -> u8 {
+    if x >= m.width || y >= m.height { return 0 }
+    m.data[y.to_u64() * m.width.to_u64() + x.to_u64()]
+}
+
+pub fn SelectionMask.set(mut m: SelectionMask, x: u32, y: u32, v: u8) {
+    if x >= m.width || y >= m.height { return }
+    m.data[y.to_u64() * m.width.to_u64() + x.to_u64()] = v
+}
+
+pub fn SelectionMask.is_empty(m: SelectionMask) -> bool {
+    for v in m.data { if v > 0 { return false } }
+    true
+}
+
+pub fn SelectionMask.clear(mut m: SelectionMask) {
+    for i in 0..m.data.len() { m.data[i] = 0 }
+}
+
+pub fn SelectionMask.invert(mut m: SelectionMask) {
+    for i in 0..m.data.len() { m.data[i] = 255 - m.data[i] }
+}
+
+pub fn SelectionMask.bounds(m: SelectionMask) -> Option<RectI> {
+    let min_x = m.width
+    let min_y = m.height
+    let max_x: u32 = 0
+    let max_y: u32 = 0
+    let any = false
+    for y in 0..m.height {
+        for x in 0..m.width {
+            if m.get(x, y) > 0 {
+                any = true
+                if x < min_x { min_x = x }
+                if y < min_y { min_y = y }
+                if x > max_x { max_x = x }
+                if y > max_y { max_y = y }
+            }
+        }
+    }
+    if !any { return .None }
+    .Some(RectI.new(min_x.to_i32(), min_y.to_i32(), max_x - min_x + 1, max_y - min_y + 1))
+}
+
+priv fn combine_val(old: u8, inc: u8, op: SelectionOp) -> u8 {
+    match op {
+        .Replace => inc
+        .Add => std.num.max(old, inc)
+        .Subtract => if old > inc { old - inc } else { 0 }
+        .Intersect => ((old.to_u32() * inc.to_u32()) / 255).to_u8()
+    }
+}
+
+/// Apply a rectangular marquee selection.
+pub fn SelectionMask.select_rect(mut m: SelectionMask, r: RectI, op: SelectionOp) {
+    for y in 0..m.height {
+        let yi = y.to_i32()
+        for x in 0..m.width {
+            let xi = x.to_i32()
+            let inside = xi >= r.x && xi < r.right() && yi >= r.y && yi < r.bottom()
+            let v: u8 = if inside { 255 } else { 0 }
+            m.set(x, y, combine_val(m.get(x, y), v, op))
+        }
+    }
+}
+
+/// Apply an anti-aliased elliptical marquee selection inside bounding rect `r`.
+pub fn SelectionMask.select_ellipse(mut m: SelectionMask, r: RectI, op: SelectionOp) {
+    if r.is_empty() { return }
+    let cx = r.x.to_f32() + r.w.to_f32() * 0.5
+    let cy = r.y.to_f32() + r.h.to_f32() * 0.5
+    let rx = std.f32.max(r.w.to_f32() * 0.5, 0.5)
+    let ry = std.f32.max(r.h.to_f32() * 0.5, 0.5)
+    let inv_edge = 1.0 / std.f32.max(std.f32.min(rx, ry), 1.0)
+    for y in 0..m.height {
+        let dy = (y.to_f32() + 0.5 - cy) / ry
+        for x in 0..m.width {
+            let dx = (x.to_f32() + 0.5 - cx) / rx
+            let dist = (dx * dx + dy * dy).sqrt()
+            let cov = photo_color.clamp01((1.0 - dist) / inv_edge + 0.5)
+            m.set(x, y, combine_val(m.get(x, y), photo_color.f32_to_u8(cov), op))
+        }
+    }
+}
+
+/// Apply a polygonal lasso selection (even-odd scanline rule).
+pub fn SelectionMask.select_polygon(mut m: SelectionMask, pts: [PointF], op: SelectionOp) {
+    let n = pts.len()
+    if n < 3 { return }
+    for y in 0..m.height {
+        let py = y.to_f32() + 0.5
+        for x in 0..m.width {
+            let px = x.to_f32() + 0.5
+            let inside = false
+            let j = n - 1
+            for i in 0..n {
+                let yi = pts[i].y
+                let yj = pts[j].y
+                if (yi > py) != (yj > py) {
+                    let x_int = (pts[j].x - pts[i].x) * (py - yi) / (yj - yi) + pts[i].x
+                    if px < x_int { inside = !inside }
+                }
+                j = i
+            }
+            let v: u8 = if inside { 255 } else { 0 }
+            m.set(x, y, combine_val(m.get(x, y), v, op))
+        }
+    }
+}
+
+priv fn color_dist(a: photo_color.Rgba8, b: photo_color.Rgba8) -> i32 {
+    let dr = (a.r.to_i32() - b.r.to_i32()).abs()
+    let dg = (a.g.to_i32() - b.g.to_i32()).abs()
+    let db = (a.b.to_i32() - b.b.to_i32()).abs()
+    let da = (a.a.to_i32() - b.a.to_i32()).abs()
+    std.num.max(std.num.max(dr, dg), std.num.max(db, da))
+}
+
+/// Magic Wand selection: flood-fill contiguous (or global) pixels within `tolerance` of `(sx, sy)`.
+pub fn SelectionMask.select_magic_wand(mut m: SelectionMask, s: Surface, sx: u32, sy: u32, tolerance: u8, contiguous: bool, op: SelectionOp) {
+    if sx >= s.width || sy >= s.height { return }
+    let seed = s.get(sx, sy)
+    let tol = tolerance.to_i32()
+    let hit = Vec.filled<u8>(m.width.to_u64() * m.height.to_u64(), 0u8)
+    if !contiguous {
+        for y in 0..std.num.min(m.height, s.height) {
+            for x in 0..std.num.min(m.width, s.width) {
+                if color_dist(s.get(x, y), seed) <= tol {
+                    hit[y.to_u64() * m.width.to_u64() + x.to_u64()] = 255
+                }
+            }
+        }
+    } else {
+        let stack: Vec<PointI> = [PointI { x: sx.to_i32(), y: sy.to_i32() }]
+        hit[sy.to_u64() * m.width.to_u64() + sx.to_u64()] = 255
+        while !stack.is_empty() {
+            let .Ok(p) = (try stack.pop()) else { break }
+            let dirs: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+            for (dx, dy) in dirs {
+                let nx = p.x + dx
+                let ny = p.y + dy
+                if nx < 0 || ny < 0 || nx >= m.width.to_i32() || ny >= m.height.to_i32() { continue }
+                let ux = nx.to_u32()
+                let uy = ny.to_u32()
+                let idx = uy.to_u64() * m.width.to_u64() + ux.to_u64()
+                if hit[idx] != 0 { continue }
+                if color_dist(s.get(ux, uy), seed) <= tol {
+                    hit[idx] = 255
+                    stack.push(PointI { x: nx, y: ny })
+                }
+            }
+        }
+    }
+    for y in 0..m.height {
+        for x in 0..m.width {
+            let v = hit[y.to_u64() * m.width.to_u64() + x.to_u64()]
+            m.set(x, y, combine_val(m.get(x, y), v, op))
+        }
+    }
+}
+
+/// Feather selection mask using separable box blur passes.
+pub fn SelectionMask.feather(mut m: SelectionMask, radius: u32) {
+    if radius == 0 || m.width == 0 || m.height == 0 { return }
+    let r = radius.to_i32()
+    let tmp = Vec.filled<u8>(m.data.len(), 0u8)
+    for _ in 0..2 {
+        // Horizontal pass
+        for y in 0..m.height {
+            let row = y.to_u64() * m.width.to_u64()
+            for x in 0..m.width {
+                let sum: u32 = 0
+                let cnt: u32 = 0
+                let k = -r
+                while k <= r {
+                    let nx = std.num.clamp(x.to_i32() + k, 0, m.width.to_i32() - 1).to_u64()
+                    sum += m.data[row + nx].to_u32()
+                    cnt += 1
+                    k += 1
+                }
+                tmp[row + x.to_u64()] = (sum / cnt).to_u8()
+            }
+        }
+        // Vertical pass
+        for y in 0..m.height {
+            for x in 0..m.width {
+                let sum: u32 = 0
+                let cnt: u32 = 0
+                let k = -r
+                while k <= r {
+                    let ny = std.num.clamp(y.to_i32() + k, 0, m.height.to_i32() - 1).to_u64()
+                    sum += tmp[ny * m.width.to_u64() + x.to_u64()].to_u32()
+                    cnt += 1
+                    k += 1
+                }
+                m.data[y.to_u64() * m.width.to_u64() + x.to_u64()] = (sum / cnt).to_u8()
+            }
+        }
+    }
+}
+
+/// Morphological expand (dilate) or contract (erode) by `px` pixels.
+pub fn SelectionMask.morph(mut m: SelectionMask, px: u32, expand: bool) {
+    if px == 0 || m.width == 0 || m.height == 0 { return }
+    let r = px.to_i32()
+    let src = m.data.clone()
+    for y in 0..m.height {
+        for x in 0..m.width {
+            let best: u8 = if expand { 0 } else { 255 }
+            let dy = -r
+            while dy <= r {
+                let ny = std.num.clamp(y.to_i32() + dy, 0, m.height.to_i32() - 1).to_u64()
+                let dx = -r
+                while dx <= r {
+                    let nx = std.num.clamp(x.to_i32() + dx, 0, m.width.to_i32() - 1).to_u64()
+                    let v = src[ny * m.width.to_u64() + nx]
+                    if expand { if v > best { best = v } } else { if v < best { best = v } }
+                    dx += 1
+                }
+                dy += 1
+            }
+            m.set(x, y, best)
+        }
+    }
+}

@@ -1,0 +1,242 @@
+/// Headless CLI commands for `hphoto`: info, convert, new, run, batch, commands, --help, --version.
+namespace hphoto
+
+pub const VERSION: str = "0.1.0"
+
+priv fn println(s: str) needs { std.sys.Stdio } {
+    let line = "$s\n"
+    let b = std.bytes.of_str(line)
+    let _ = std.sys.Stdio.write_out(b.view_of()) ?? ()
+}
+
+priv fn flag_value(args: [str], flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() {
+            return .Some(args[i + 1].clone())
+        }
+    }
+    .None
+}
+
+priv fn has_flag(args: [str], flag: str) -> bool {
+    for a in args { if a == flag { return true } }
+    false
+}
+
+pub fn print_help() needs { std.sys.Stdio } {
+    println("hphoto $VERSION — Blood Photo (native photo editor & headless imaging engine)")
+    println("")
+    println("USAGE:")
+    println("  hphoto [FILE]                                     Open desktop editor (optionally loading FILE)")
+    println("  hphoto info <FILE> [--json]                       Inspect image/document dimensions and layers")
+    println("  hphoto convert <IN> <OUT> [--format EXT] [--quality 1-100]")
+    println("  hphoto new <OUT> [--width W] [--height H] [--fill #RRGGBB] [--demo]")
+    println("  hphoto run <IN> (--cmd ID [--params JSON])... --out <OUT> [--quality 1-100]")
+    println("  hphoto batch --actions <JSON> --in <DIR> --out <DIR> [--format EXT] [--quality 1-100]")
+    println("  hphoto commands [--json]                          List all registered engine commands")
+    println("  hphoto --list-scenes | --scene NAME --snap F.png  Headless PoraUI visual snapshot")
+    println("  hphoto --debug NAME                               Run live window with ui_debug socket")
+    println("  hphoto --version | --help")
+}
+
+/// Dispatch CLI subcommands. Returns `.Some(exit_code)` when handled, or `.None` to launch GUI/capture.
+pub fn try_run_cli(args: [str]) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio } {
+    if args.is_empty() { return .None }
+    let sub = args[0]
+    if sub == "--help" || sub == "-h" || sub == "help" {
+        print_help()
+        return .Some(0)
+    }
+    if sub == "--version" || sub == "-V" {
+        println("hphoto $VERSION (blood_photo)")
+        return .Some(0)
+    }
+    match sub {
+        "commands" => .Some(cmd_commands(args))
+        "info" => .Some(cmd_info(args))
+        "convert" => .Some(cmd_convert(args))
+        "new" => .Some(cmd_new(args))
+        "run" => .Some(cmd_run(args))
+        "batch" => .Some(cmd_batch(args))
+        _ => .None
+    }
+}
+
+priv fn cmd_commands(args: [str]) -> u8 needs { std.sys.Stdio } {
+    let cmds = photo_engine.list_commands()
+    if has_flag(args, "--json") {
+        println(std.json.encode(cmds))
+        return 0
+    }
+    println("Registered commands (${cmds.len()}):")
+    for c in cmds {
+        println("  ${c.id}  [${c.category}]  ${c.summary}")
+    }
+    0
+}
+
+priv fn cmd_info(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: hphoto info <FILE> [--json]")
+        return 2
+    }
+    let path = args[1]
+    let doc = photo_io.open_document(path) catch { photo_io.Error { message } => {
+        std.sys.Stdio.eprintln("error: $message")
+        return 1
+    } }
+    if has_flag(args, "--json") {
+        println(photo_engine.document_info_json(doc))
+        return 0
+    }
+    println("Document: ${doc.name}")
+    println("Size:     ${doc.width}x${doc.height} px (${doc.dpi} DPI)")
+    println("Layers:   ${doc.total_layer_count()}")
+    for i in 0..doc.layers.len() {
+        let l = doc.layers[i]
+        let vis = if l.visible { "visible" } else { "hidden" }
+        println("  [$i] ${l.name} (${l.kind.type_name()}, ${l.blend_mode.label()}, opacity=${l.opacity}, $vis)")
+    }
+    0
+}
+
+priv fn cmd_convert(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("usage: hphoto convert <IN> <OUT> [--format EXT] [--quality 1-100]")
+        return 2
+    }
+    let src = args[1]
+    let dst = args[2]
+    let fmt: Option<photo_io.Format> = if flag_value(args, "--format") is .Some(f) { photo_io.parse_format(f) } else { .None }
+    let qual: u32 = if flag_value(args, "--quality") is .Some(q) { (std.num.parse_u64(q) ?? 90).to_u32() } else { 90 }
+    let doc = photo_io.open_document(src) catch { photo_io.Error { message } => {
+        std.sys.Stdio.eprintln("error: $message")
+        return 1
+    } }
+    photo_io.save_document(doc, dst, photo_io.ExportOptions { format: fmt, quality: qual }) catch { photo_io.Error { message } => {
+        std.sys.Stdio.eprintln("error: $message")
+        return 1
+    } }
+    println("Converted $src -> $dst (${doc.width}x${doc.height})")
+    0
+}
+
+priv fn cmd_new(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: hphoto new <OUT> [--width W] [--height H] [--fill #RRGGBB] [--demo]")
+        return 2
+    }
+    let out = args[1]
+    let w: u32 = if flag_value(args, "--width") is .Some(s) { (std.num.parse_u64(s) ?? 512).to_u32() } else { 512 }
+    let h: u32 = if flag_value(args, "--height") is .Some(s) { (std.num.parse_u64(s) ?? 384).to_u32() } else { 384 }
+    let doc = if has_flag(args, "--demo") {
+        photo_engine.sample_landscape_document(w, h)
+    } else {
+        let fill_hex = flag_value(args, "--fill") ?? "#ffffff"
+        let c = photo_color.parse_hex(fill_hex) ?? photo_color.Rgba8.white()
+        photo_doc.Document.new("Untitled", w, h, .Some(c))
+    }
+    photo_io.save_document(doc, out, photo_io.ExportOptions {}) catch { photo_io.Error { message } => {
+        std.sys.Stdio.eprintln("error: $message")
+        return 1
+    } }
+    println("Created $out (${doc.width}x${doc.height}, ${doc.layers.len()} layers)")
+    0
+}
+
+priv fn cmd_run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: hphoto run <IN> (--cmd ID [--params JSON])... --out <OUT>")
+        return 2
+    }
+    let src = args[1]
+    let sess = photo_engine.Session.from_file(src) catch { photo_io.Error { message } => {
+        std.sys.Stdio.eprintln("error: $message")
+        return 1
+    } }
+    let out_path = flag_value(args, "--out") ?? ""
+    let qual: u32 = if flag_value(args, "--quality") is .Some(q) { (std.num.parse_u64(q) ?? 90).to_u32() } else { 90 }
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] == "--cmd" && i + 1 < args.len() {
+            let cmd = args[i + 1]
+            let params = "{}"
+            i += 2
+            if i + 1 < args.len() && args[i] == "--params" {
+                params = args[i + 1]
+                i += 2
+            }
+            let res = photo_engine.execute(mut sess, cmd, params)
+            if !res.ok {
+                std.sys.Stdio.eprintln("command '$cmd' failed: ${res.message}")
+                return 1
+            }
+            println("ok: $cmd — ${res.message}")
+        } else {
+            i += 1
+        }
+    }
+    if !out_path.is_empty() {
+        photo_io.save_document(sess.doc, out_path, photo_io.ExportOptions { quality: qual }) catch { photo_io.Error { message } => {
+            std.sys.Stdio.eprintln("error: $message")
+            return 1
+        } }
+        println("Saved $out_path (${sess.doc.width}x${sess.doc.height})")
+    }
+    0
+}
+
+priv fn cmd_batch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(act_path) = flag_value(args, "--actions") else {
+        std.sys.Stdio.eprintln("usage: hphoto batch --actions <FILE.json> --in <DIR> --out <DIR>")
+        return 2
+    }
+    let .Some(in_dir) = flag_value(args, "--in") else {
+        std.sys.Stdio.eprintln("error: missing --in <DIR>")
+        return 2
+    }
+    let .Some(out_dir) = flag_value(args, "--out") else {
+        std.sys.Stdio.eprintln("error: missing --out <DIR>")
+        return 2
+    }
+    let fmt: Option<photo_io.Format> = if flag_value(args, "--format") is .Some(f) { photo_io.parse_format(f) } else { .None }
+    let qual: u32 = if flag_value(args, "--quality") is .Some(q) { (std.num.parse_u64(q) ?? 90).to_u32() } else { 90 }
+    let raw = std.sys.Fs.read_text(act_path) catch { _ => {
+        std.sys.Stdio.eprintln("error: cannot read actions file $act_path")
+        return 1
+    } }
+    let steps = std.json.decode<Vec<photo_engine.ActionStep>>(raw) catch { _ => {
+        std.sys.Stdio.eprintln("error: malformed JSON array of ActionStep in $act_path")
+        return 1
+    } }
+    let _ = std.sys.Fs.make_dir_all(out_dir) ?? ()
+    let entries = std.sys.Fs.list(in_dir) catch { _ => {
+        std.sys.Stdio.eprintln("error: cannot list directory $in_dir")
+        return 1
+    } }
+    let processed: u64 = 0
+    for ent in entries {
+        if photo_io.format_from_path(ent.name).is_none() { continue }
+        let src = std.path.join(in_dir, ent.name)
+        let sess = photo_engine.Session.from_file(src) catch { photo_io.Error { message } => {
+            std.sys.Stdio.eprintln("skip $src: $message")
+            continue
+        } }
+        let results = photo_engine.run_actions(mut sess, steps.view_of())
+        let failed = false
+        for r in results { if !r.ok { failed = true } }
+        if failed {
+            std.sys.Stdio.eprintln("skip $src: action failed")
+            continue
+        }
+        let out_name = if fmt is .Some(f) { "${ent.name}.${f.ext()}" } else { ent.name.clone() }
+        let dst = std.path.join(out_dir, out_name)
+        photo_io.save_document(sess.doc, dst, photo_io.ExportOptions { format: fmt, quality: qual }) catch { photo_io.Error { message } => {
+            std.sys.Stdio.eprintln("failed saving $dst: $message")
+            continue
+        } }
+        processed += 1
+    }
+    println("Batch processed $processed file(s) -> $out_dir")
+    0
+}

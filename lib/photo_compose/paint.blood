@@ -1,0 +1,160 @@
+/// Brush & paint engine: circular soft/hard brush dabs, stroke interpolation, Eraser, Dodge/Burn, Paint Bucket, and Eyedropper.
+namespace photo_compose
+
+@derive(Copy, Eq, std.Json)
+pub enum BrushMode {
+    Paint
+    Eraser
+    Dodge
+    Burn
+}
+
+@derive(Copy, std.Json)
+pub struct BrushSpec {
+    pub radius: f32 = 8.0
+    pub hardness: f32 = 0.75
+    pub opacity: f32 = 1.0
+    pub flow: f32 = 1.0
+    pub spacing: f32 = 0.25
+    pub color: photo_color.Rgba8 = photo_color.Rgba8 { r: 255, g: 255, b: 255, a: 255 }
+    pub blend_mode: photo_color.BlendMode = .Normal
+    pub mode: BrushMode = .Paint
+}
+
+/// Stamp one anti-aliased circular brush dab at `(cx, cy)`.
+pub fn stamp_dab(mut surf: photo_raster.Surface, cx: f32, cy: f32, spec: BrushSpec, selection: Option<photo_raster.SelectionMask>) {
+    let r = std.f32.max(spec.radius, 0.5)
+    let x0 = std.num.max(0, std.f32.floor(cx - r - 1.0).to_i32())
+    let y0 = std.num.max(0, std.f32.floor(cy - r - 1.0).to_i32())
+    let x1 = std.num.min(surf.width.to_i32(), std.f32.ceil(cx + r + 1.0).to_i32())
+    let y1 = std.num.min(surf.height.to_i32(), std.f32.ceil(cy + r + 1.0).to_i32())
+    let hard = photo_color.clamp01(spec.hardness)
+    let strength = photo_color.clamp01(spec.opacity * spec.flow)
+    let has_sel = if selection is .Some(sm) { !sm.is_empty() } else { false }
+    let y = y0
+    while y < y1 {
+        let dy = y.to_f32() + 0.5 - cy
+        let x = x0
+        while x < x1 {
+            let dx = x.to_f32() + 0.5 - cx
+            let dist = (dx * dx + dy * dy).sqrt() / r
+            if dist < 1.0 {
+                let falloff: f32 = if dist <= hard {
+                    1.0
+                } else {
+                    let t = (dist - hard) / std.f32.max(1.0 - hard, 0.001)
+                    let s = 1.0 - photo_color.clamp01(t)
+                    s * s * (3.0 - 2.0 * s)
+                }
+                let ux = x.to_u32()
+                let uy = y.to_u32()
+                let cov = falloff * strength
+                if has_sel && selection is .Some(sm) {
+                    cov *= photo_color.u8_to_f32(sm.get(ux, uy))
+                }
+                if cov > 0.001 {
+                    let dst = surf.get(ux, uy)
+                    match spec.mode {
+                        .Paint => {
+                            let out = photo_color.composite_pixel(dst, spec.color, spec.blend_mode, cov, ux, uy)
+                            surf.set(ux, uy, out)
+                        }
+                        .Eraser => {
+                            let na = photo_color.f32_to_u8(photo_color.u8_to_f32(dst.a) * (1.0 - cov))
+                            surf.set(ux, uy, photo_color.Rgba8 { r: dst.r, g: dst.g, b: dst.b, a: na })
+                        }
+                        .Dodge => {
+                            let k = 1.0 + cov * 0.4
+                            surf.set(ux, uy, photo_color.Rgba8 {
+                                r: photo_color.f32_to_u8(photo_color.u8_to_f32(dst.r) * k)
+                                g: photo_color.f32_to_u8(photo_color.u8_to_f32(dst.g) * k)
+                                b: photo_color.f32_to_u8(photo_color.u8_to_f32(dst.b) * k)
+                                a: dst.a
+                            })
+                        }
+                        .Burn => {
+                            let k = photo_color.clamp01(1.0 - cov * 0.4)
+                            surf.set(ux, uy, photo_color.Rgba8 {
+                                r: photo_color.f32_to_u8(photo_color.u8_to_f32(dst.r) * k)
+                                g: photo_color.f32_to_u8(photo_color.u8_to_f32(dst.g) * k)
+                                b: photo_color.f32_to_u8(photo_color.u8_to_f32(dst.b) * k)
+                                a: dst.a
+                            })
+                        }
+                    }
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// Draw a deterministic replayable polyline brush stroke across `points`.
+pub fn paint_stroke(mut surf: photo_raster.Surface, points: [photo_raster.PointF], spec: BrushSpec, selection: Option<photo_raster.SelectionMask>) {
+    if points.is_empty() { return }
+    stamp_dab(mut surf, points[0].x, points[0].y, spec, selection)
+    let step = std.f32.max(spec.radius * 2.0 * std.f32.max(spec.spacing, 0.05), 1.0)
+    let carry: f32 = 0.0
+    for i in 1..points.len() {
+        let a = points[i - 1]
+        let b = points[i]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let seg_len = (dx * dx + dy * dy).sqrt()
+        if seg_len <= 0.0001 { continue }
+        let dist = step - carry
+        while dist <= seg_len {
+            let t = dist / seg_len
+            stamp_dab(mut surf, a.x + dx * t, a.y + dy * t, spec, selection)
+            dist += step
+        }
+        carry = seg_len - (dist - step)
+    }
+}
+
+/// Paint Bucket contiguous flood fill with color `fill_color` and `tolerance` (0..255).
+pub fn flood_fill(mut surf: photo_raster.Surface, sx: u32, sy: u32, fill_color: photo_color.Rgba8, tolerance: u8) {
+    if sx >= surf.width || sy >= surf.height { return }
+    let mask = photo_raster.SelectionMask.empty(surf.width, surf.height)
+    mask.select_magic_wand(surf, sx, sy, tolerance, true, .Replace)
+    for y in 0..surf.height {
+        for x in 0..surf.width {
+            if mask.get(x, y) > 0 {
+                surf.set(x, y, fill_color)
+            }
+        }
+    }
+}
+
+/// Eyedropper sample at `(x, y)` with optional box average `radius` (0 = 1x1 point sample).
+pub fn sample_eyedropper(surf: photo_raster.Surface, x: u32, y: u32, radius: u32) -> photo_color.Rgba8 {
+    if surf.is_empty() { return photo_color.Rgba8.clear() }
+    let cx = std.num.min(x, surf.width - 1).to_i32()
+    let cy = std.num.min(y, surf.height - 1).to_i32()
+    if radius == 0 { return surf.get(cx.to_u32(), cy.to_u32()) }
+    let r = radius.to_i32()
+    let (sr, sg, sb, sa, cnt): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    let dy = -r
+    while dy <= r {
+        let ny = std.num.clamp(cy + dy, 0, surf.height.to_i32() - 1).to_u32()
+        let dx = -r
+        while dx <= r {
+            let nx = std.num.clamp(cx + dx, 0, surf.width.to_i32() - 1).to_u32()
+            let p = surf.get(nx, ny)
+            sr += p.r.to_u64()
+            sg += p.g.to_u64()
+            sb += p.b.to_u64()
+            sa += p.a.to_u64()
+            cnt += 1
+            dx += 1
+        }
+        dy += 1
+    }
+    photo_color.Rgba8 {
+        r: (sr / cnt).to_u8()
+        g: (sg / cnt).to_u8()
+        b: (sb / cnt).to_u8()
+        a: (sa / cnt).to_u8()
+    }
+}

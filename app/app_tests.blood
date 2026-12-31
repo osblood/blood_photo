@@ -1,0 +1,54 @@
+namespace hphoto
+
+test "hphoto harness: tool switching, layer creation, undo/redo, tabs, and theme toggle" {
+    let h = poraui.scene.Harness.open<Model, Msg>(Model.demo(true), 1280.0, 820.0, true)
+    h.redraw()
+    assert h.model.session.doc.layers.len() == 7
+    assert h.speak("root/shell/topbar/bar_row/brand").contains("Blood Photo")
+
+    // Switch tool via left rail
+    assert h.click("root/shell/workspace/tool_rail/tool_brush")
+    h.redraw()
+    assert h.model.session.active_tool == .Brush
+    assert h.speak("root/shell/statusbar/st_row/status_msg").contains("Brush")
+
+    // Add a shape layer
+    assert h.click("root/shell/workspace/inspector/layers_panel/layer_add_row/add_sh")
+    h.redraw()
+    assert h.model.session.doc.layers.len() == 8
+
+    // Undo restores 7 layers
+    assert h.click("root/shell/topbar/bar_row/btn_undo")
+    h.redraw()
+    assert h.model.session.doc.layers.len() == 7
+
+    // Switch to Adjust tab and apply Black & White preset
+    assert h.click("root/shell/workspace/inspector/tab_bar/tab_adjust")
+    h.redraw()
+    assert h.model.right_tab == .Adjust
+    assert h.click("root/shell/workspace/inspector/adjust_panel/adj_bw")
+    h.redraw()
+    assert h.model.session.doc.layers.len() == 8
+
+    // Switch to Filters tab and apply Gaussian Blur
+    assert h.click("root/shell/workspace/inspector/tab_bar/tab_filters")
+    h.redraw()
+    assert h.model.right_tab == .Filters
+    assert h.click("root/shell/workspace/inspector/filters_panel/flt_gauss")
+    h.redraw()
+
+    // Toggle theme to Light
+    assert h.click("root/shell/topbar/bar_row/btn_theme")
+    h.redraw()
+    assert !h.model.dark
+}
+
+test "hphoto harness: empty state opens demo canvas" {
+    let h = poraui.scene.Harness.open<Model, Msg>(Model.empty_doc(false), 1280.0, 820.0, false)
+    h.redraw()
+    assert h.model.empty_mode
+    assert h.click("root/shell/workspace/viewport/empty_canvas/actions/empty_acts/open_demo")
+    h.redraw()
+    assert !h.model.empty_mode
+    assert h.model.session.doc.layers.len() == 7
+}

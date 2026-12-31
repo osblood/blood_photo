@@ -1,0 +1,14 @@
+/// Multi-format image and layered document I/O: PNG, JPEG, BMP, GIF, WebP, SVG, QOI, TGA, PPM, .bphoto, OpenRaster (.ora), and Photoshop (.psd).
+Package {
+    name: "photo_io"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "photo_color", source: .Path { path: "../photo_color" } }
+        Dep { name: "photo_raster", source: .Path { path: "../photo_raster" } }
+        Dep { name: "photo_doc", source: .Path { path: "../photo_doc" } }
+        Dep { name: "photo_compose", source: .Path { path: "../photo_compose" } }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
+}

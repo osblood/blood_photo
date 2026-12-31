@@ -1,0 +1,365 @@
+/// Evaluates all 17 non-destructive adjustment types plus Auto Tone, Auto Contrast, Auto Color, and Equalize.
+namespace photo_compose
+
+priv fn eval_levels_ch(v: f32, ch: photo_doc.LevelsChannel) -> f32 {
+    let span = std.f32.max(ch.in_white - ch.in_black, 0.0001)
+    let norm = photo_color.clamp01((v - ch.in_black) / span)
+    let g = std.f32.max(ch.gamma, 0.01)
+    let mid = std.f32.pow(norm, 1.0 / g)
+    photo_color.clamp01(ch.out_black + mid * (ch.out_white - ch.out_black))
+}
+
+priv fn build_curve_lut(points: [photo_doc.CurvePoint]) -> Vec<f32> {
+    let lut = Vec.with_capacity<f32>(256)
+    if points.len() < 2 {
+        for i in 0..256u64 { lut.push(i.to_f32() / 255.0) }
+        return lut
+    }
+    let sorted = points.to_vec()
+    // Insertion sort by input coordinate (typically 2-16 points).
+    for i in 1..sorted.len() {
+        let key = sorted[i]
+        let j = i
+        while j > 0 && sorted[j - 1].input > key.input {
+            sorted[j] = sorted[j - 1]
+            j -= 1
+        }
+        sorted[j] = key
+    }
+    // Build Blood's smooth monotonic spline via color.Curve if strictly ordered, else piecewise linear.
+    let knots: Vec<color.Knot> = []
+    for p in sorted {
+        if knots.is_empty() || p.input > knots[knots.len() - 1].x + 0.0001 {
+            knots.push(color.Knot { x: photo_color.clamp01(p.input), y: photo_color.clamp01(p.output) })
+        }
+    }
+    let spline: Option<color.Curve> = if knots.len() >= 2 {
+        try color.Curve.new(knots.view_of())
+    } else { .None }
+    for i in 0..256u64 {
+        let x = i.to_f32() / 255.0
+        let y: f32 = if spline is .Some(c) {
+            photo_color.clamp01(c.sample(x))
+        } else {
+            x
+        }
+        lut.push(y)
+    }
+    lut
+}
+
+priv fn sample_lut(lut: [f32], v: f32) -> f32 {
+    let idx = photo_color.f32_to_u8(v).to_u64()
+    lut[idx]
+}
+
+priv fn eval_bw_weight(hue: f32, r_w: f32, y_w: f32, g_w: f32, c_w: f32, b_w: f32, m_w: f32) -> f32 {
+    let h = std.f32.rem_euclid(hue, 360.0)
+    if h < 60.0 { std.f32.lerp(r_w, y_w, h / 60.0) }
+    else if h < 120.0 { std.f32.lerp(y_w, g_w, (h - 60.0) / 60.0) }
+    else if h < 180.0 { std.f32.lerp(g_w, c_w, (h - 120.0) / 60.0) }
+    else if h < 240.0 { std.f32.lerp(c_w, b_w, (h - 180.0) / 60.0) }
+    else if h < 300.0 { std.f32.lerp(b_w, m_w, (h - 240.0) / 60.0) }
+    else { std.f32.lerp(m_w, r_w, (h - 300.0) / 60.0) }
+}
+
+priv fn apply_pixel_adjustment(
+    px: photo_color.Rgba8,
+    adj: photo_doc.Adjustment,
+    c_m: [f32],
+    c_r: [f32],
+    c_g: [f32],
+    c_b: [f32],
+    lut3d: Option<color.CubeLut>,
+) -> photo_color.Rgba8 {
+    let r = photo_color.u8_to_f32(px.r)
+    let g = photo_color.u8_to_f32(px.g)
+    let b = photo_color.u8_to_f32(px.b)
+    let (nr, ng, nb): (f32, f32, f32) = match adj {
+        .BrightnessContrast { brightness, contrast } => {
+            let br = brightness / 200.0
+            let cf = (contrast + 100.0) / 100.0
+            let cf2 = cf * cf
+            (
+                photo_color.clamp01(((r + br) - 0.5) * cf2 + 0.5),
+                photo_color.clamp01(((g + br) - 0.5) * cf2 + 0.5),
+                photo_color.clamp01(((b + br) - 0.5) * cf2 + 0.5),
+            )
+        }
+        .Levels { master, red, green, blue } => (
+            eval_levels_ch(eval_levels_ch(r, red), master),
+            eval_levels_ch(eval_levels_ch(g, green), master),
+            eval_levels_ch(eval_levels_ch(b, blue), master),
+        )
+        .Curves { .. } => (
+            sample_lut(c_m, sample_lut(c_r, r)),
+            sample_lut(c_m, sample_lut(c_g, g)),
+            sample_lut(c_m, sample_lut(c_b, b)),
+        )
+        .Exposure { exposure, offset, gamma } => {
+            let mult = std.f32.exp2(exposure)
+            let inv_g = 1.0 / std.f32.max(gamma, 0.01)
+            (
+                photo_color.clamp01(std.f32.pow(photo_color.clamp01(r * mult + offset), inv_g)),
+                photo_color.clamp01(std.f32.pow(photo_color.clamp01(g * mult + offset), inv_g)),
+                photo_color.clamp01(std.f32.pow(photo_color.clamp01(b * mult + offset), inv_g)),
+            )
+        }
+        .Vibrance { vibrance, saturation, temperature, tint } => {
+            // Apply temperature / tint first
+            let tr = photo_color.clamp01(r + temperature * 0.0025 + tint * 0.001)
+            let tg = photo_color.clamp01(g - tint * 0.002)
+            let tb = photo_color.clamp01(b - temperature * 0.0025 + tint * 0.001)
+            let avg = (tr + tg + tb) / 3.0
+            let mx = std.f32.max(tr, std.f32.max(tg, tb))
+            let sat_cur = mx - avg
+            let vib_amt = (vibrance / 100.0) * (1.0 - sat_cur * 2.0)
+            let total_s = photo_color.clamp01(1.0 + (saturation / 100.0) + vib_amt)
+            let lum = photo_color.luma_709(tr, tg, tb)
+            (
+                photo_color.clamp01(lum + (tr - lum) * total_s),
+                photo_color.clamp01(lum + (tg - lum) * total_s),
+                photo_color.clamp01(lum + (tb - lum) * total_s),
+            )
+        }
+        .HueSaturation { hue, saturation, lightness, colorize } => {
+            let hsl = photo_color.rgb_to_hsl(r, g, b)
+            let nh: f32 = if colorize { hue } else { hsl.h + hue }
+            let ns: f32 = if colorize {
+                photo_color.clamp01(saturation / 100.0)
+            } else {
+                photo_color.clamp01(hsl.s * (1.0 + saturation / 100.0))
+            }
+            let nl = photo_color.clamp01(hsl.l + lightness / 200.0)
+            photo_color.hsl_to_rgb(photo_color.Hsl { h: nh, s: ns, l: nl })
+        }
+        .ColorBalance {
+            shadows_cr, shadows_mg, shadows_yb,
+            midtones_cr, midtones_mg, midtones_yb,
+            highlights_cr, highlights_mg, highlights_yb,
+            preserve_luminosity,
+        } => {
+            let lum = photo_color.luma_601(r, g, b)
+            let sw = photo_color.clamp01(1.0 - lum * 2.0)
+            let hw = photo_color.clamp01((lum - 0.5) * 2.0)
+            let mw = photo_color.clamp01(1.0 - (lum - 0.5).abs() * 2.0)
+            let dr = (shadows_cr * sw + midtones_cr * mw + highlights_cr * hw) / 255.0
+            let dg = (shadows_mg * sw + midtones_mg * mw + highlights_mg * hw) / 255.0
+            let db = (shadows_yb * sw + midtones_yb * mw + highlights_yb * hw) / 255.0
+            let rr = photo_color.clamp01(r + dr)
+            let rg = photo_color.clamp01(g + dg)
+            let rb = photo_color.clamp01(b + db)
+            if preserve_luminosity {
+                let dl = lum - photo_color.luma_601(rr, rg, rb)
+                (photo_color.clamp01(rr + dl), photo_color.clamp01(rg + dl), photo_color.clamp01(rb + dl))
+            } else { (rr, rg, rb) }
+        }
+        .BlackAndWhite { reds, yellows, greens, cyans, blues, magentas, tint, tint_color } => {
+            let mx = std.f32.max(r, std.f32.max(g, b))
+            let mn = std.f32.min(r, std.f32.min(g, b))
+            let hsv = photo_color.rgb_to_hsv(r, g, b)
+            let w = eval_bw_weight(hsv.h, reds, yellows, greens, cyans, blues, magentas) / 100.0
+            let gray = photo_color.clamp01(mn + (mx - mn) * w)
+            if tint {
+                let tr = photo_color.u8_to_f32(tint_color.r)
+                let tg = photo_color.u8_to_f32(tint_color.g)
+                let tb = photo_color.u8_to_f32(tint_color.b)
+                (photo_color.clamp01(gray * tr), photo_color.clamp01(gray * tg), photo_color.clamp01(gray * tb))
+            } else { (gray, gray, gray) }
+        }
+        .PhotoFilter { color: fc, density, preserve_luminosity } => {
+            let d = photo_color.clamp01(density / 100.0)
+            let fr = photo_color.u8_to_f32(fc.r)
+            let fg = photo_color.u8_to_f32(fc.g)
+            let fb = photo_color.u8_to_f32(fc.b)
+            let rr = std.f32.lerp(r, r * fr, d)
+            let rg = std.f32.lerp(g, g * fg, d)
+            let rb = std.f32.lerp(b, b * fb, d)
+            if preserve_luminosity {
+                let orig_l = photo_color.luma_601(r, g, b)
+                let new_l = photo_color.luma_601(rr, rg, rb)
+                let k = if new_l > 0.0001 { orig_l / new_l } else { 1.0 }
+                (photo_color.clamp01(rr * k), photo_color.clamp01(rg * k), photo_color.clamp01(rb * k))
+            } else { (rr, rg, rb) }
+        }
+        .ChannelMixer { rr, rg, rb, rc, gr, gg, gb, gc, br, bg, bb, bc, monochrome } => {
+            let or = photo_color.clamp01(r * rr + g * rg + b * rb + rc)
+            if monochrome {
+                (or, or, or)
+            } else {
+                let og = photo_color.clamp01(r * gr + g * gg + b * gb + gc)
+                let ob = photo_color.clamp01(r * br + g * bg + b * bb + bc)
+                (or, og, ob)
+            }
+        }
+        .ColorLookup { intensity, .. } => {
+            if lut3d is .Some(cube) {
+                let out = cube.sample(color.Rgb.new(r, g, b), .Tetrahedral)
+                let k = photo_color.clamp01(intensity)
+                (
+                    photo_color.clamp01(std.f32.lerp(r, out.r, k)),
+                    photo_color.clamp01(std.f32.lerp(g, out.g, k)),
+                    photo_color.clamp01(std.f32.lerp(b, out.b, k)),
+                )
+            } else { (r, g, b) }
+        }
+        .Invert => (1.0 - r, 1.0 - g, 1.0 - b)
+        .Posterize { levels } => {
+            let steps = std.f32.max(levels.to_f32() - 1.0, 1.0)
+            (
+                std.f32.floor(r * steps + 0.5) / steps,
+                std.f32.floor(g * steps + 0.5) / steps,
+                std.f32.floor(b * steps + 0.5) / steps,
+            )
+        }
+        .Threshold { level } => {
+            let l = photo_color.luma_709(r, g, b)
+            let v: f32 = if l >= photo_color.u8_to_f32(level) { 1.0 } else { 0.0 }
+            (v, v, v)
+        }
+        .GradientMap { stops, reverse } => {
+            let l = photo_color.luma_709(r, g, b)
+            let c = photo_doc.sample_gradient_stops(stops.view_of(), l, reverse)
+            (photo_color.u8_to_f32(c.r), photo_color.u8_to_f32(c.g), photo_color.u8_to_f32(c.b))
+        }
+        .ShadowsHighlights { shadows, highlights } => {
+            let lum = photo_color.luma_709(r, g, b)
+            let s_lift = (shadows / 100.0) * (1.0 - lum) * (1.0 - lum) * 0.5
+            let h_pull = (highlights / 100.0) * lum * lum * 0.5
+            let delta = s_lift - h_pull
+            (photo_color.clamp01(r + delta), photo_color.clamp01(g + delta), photo_color.clamp01(b + delta))
+        }
+        .Desaturate => {
+            let l = photo_color.luma_709(r, g, b)
+            (l, l, l)
+        }
+    }
+    photo_color.Rgba8 {
+        r: photo_color.f32_to_u8(nr)
+        g: photo_color.f32_to_u8(ng)
+        b: photo_color.f32_to_u8(nb)
+        a: px.a
+    }
+}
+
+/// Apply an `Adjustment` to a surface, respecting an optional `SelectionMask`, layer `opacity`, and `blend_mode`.
+pub fn apply_adjustment_to_surface(
+    mut surf: photo_raster.Surface,
+    adj: photo_doc.Adjustment,
+    mask: Option<photo_doc.LayerMask>,
+    selection: Option<photo_raster.SelectionMask>,
+    mode: photo_color.BlendMode,
+    opacity: f32,
+) {
+    let c_m: Vec<f32> = match adj { .Curves { master, .. } => build_curve_lut(master.view_of()), _ => [] }
+    let c_r: Vec<f32> = match adj { .Curves { red, .. } => build_curve_lut(red.view_of()), _ => [] }
+    let c_g: Vec<f32> = match adj { .Curves { green, .. } => build_curve_lut(green.view_of()), _ => [] }
+    let c_b: Vec<f32> = match adj { .Curves { blue, .. } => build_curve_lut(blue.view_of()), _ => [] }
+    let lut3d: Option<color.CubeLut> = match adj {
+        .ColorLookup { cube_source, .. } if !cube_source.is_empty() => try color.CubeLut.parse(cube_source)
+        _ => .None
+    }
+    let has_sel = if selection is .Some(s) { !s.is_empty() } else { false }
+    for y in 0..surf.height {
+        for x in 0..surf.width {
+            let orig = surf.get(x, y)
+            if orig.a == 0 { continue }
+            let weight = photo_color.clamp01(opacity)
+            if mask is .Some(lm) {
+                weight *= photo_color.u8_to_f32(lm.sample(x, y))
+            }
+            if has_sel && selection is .Some(sm) {
+                weight *= photo_color.u8_to_f32(sm.get(x, y))
+            }
+            if weight <= 0.0001 { continue }
+            let adjusted = apply_pixel_adjustment(orig, adj, c_m.view_of(), c_r.view_of(), c_g.view_of(), c_b.view_of(), lut3d)
+            if mode is .Normal && weight >= 0.9999 {
+                surf.set(x, y, adjusted)
+            } else {
+                let blended = photo_color.composite_pixel(orig, adjusted, mode, weight, x, y)
+                surf.set(x, y, photo_color.Rgba8 { r: blended.r, g: blended.g, b: blended.b, a: orig.a })
+            }
+        }
+    }
+}
+
+/// Auto Contrast: stretch luminance range (clipping 0.5% tails).
+pub fn auto_contrast(mut surf: photo_raster.Surface) {
+    let h = surf.histogram()
+    if h.pixel_count == 0 { return }
+    let clip = std.num.max(1u64, h.pixel_count / 200)
+    let lo: u64 = 0
+    let acc: u64 = 0
+    for i in 0..256u64 {
+        acc += h.luma[i]
+        if acc >= clip { lo = i; break }
+    }
+    let hi: u64 = 255
+    acc = 0
+    let j: u64 = 255
+    while true {
+        acc += h.luma[j]
+        if acc >= clip { hi = j; break }
+        if j == 0 { break }
+        j -= 1
+    }
+    if hi <= lo { return }
+    let adj = photo_doc.Adjustment.Levels {
+        master: photo_doc.LevelsChannel { in_black: lo.to_f32() / 255.0, in_white: hi.to_f32() / 255.0 }
+    }
+    apply_adjustment_to_surface(mut surf, adj, .None, .None, .Normal, 1.0)
+}
+
+priv fn channel_levels_from_bins(bins: [u64], clip: u64) -> photo_doc.LevelsChannel {
+    let lo: u64 = 0
+    let acc: u64 = 0
+    for i in 0..256u64 { acc += bins[i]; if acc >= clip { lo = i; break } }
+    let hi: u64 = 255
+    acc = 0
+    let j: u64 = 255
+    while true { acc += bins[j]; if acc >= clip { hi = j; break }; if j == 0 { break }; j -= 1 }
+    if hi <= lo { photo_doc.LevelsChannel {} } else {
+        photo_doc.LevelsChannel { in_black: lo.to_f32() / 255.0, in_white: hi.to_f32() / 255.0 }
+    }
+}
+
+/// Auto Tone: stretch R, G, and B channels independently (0.5% tail clip).
+pub fn auto_tone(mut surf: photo_raster.Surface) {
+    let h = surf.histogram()
+    if h.pixel_count == 0 { return }
+    let clip = std.num.max(1u64, h.pixel_count / 200)
+    let adj = photo_doc.Adjustment.Levels {
+        red: channel_levels_from_bins(h.red.view_of(), clip)
+        green: channel_levels_from_bins(h.green.view_of(), clip)
+        blue: channel_levels_from_bins(h.blue.view_of(), clip)
+    }
+    apply_adjustment_to_surface(mut surf, adj, .None, .None, .Normal, 1.0)
+}
+
+/// Histogram Equalize: redistribute luminance via CDF.
+pub fn equalize(mut surf: photo_raster.Surface) {
+    let h = surf.histogram()
+    if h.pixel_count == 0 { return }
+    let map = Vec.filled<u8>(256, 0u8)
+    let cdf: u64 = 0
+    for i in 0..256u64 {
+        cdf += h.luma[i]
+        let v = (cdf * 255u64) / h.pixel_count
+        map[i] = std.num.min(v, 255u64).to_u8()
+    }
+    for y in 0..surf.height {
+        for x in 0..surf.width {
+            let p = surf.get(x, y)
+            if p.a == 0 { continue }
+            let l_old = photo_color.luma_709(photo_color.u8_to_f32(p.r), photo_color.u8_to_f32(p.g), photo_color.u8_to_f32(p.b))
+            let l_new = photo_color.u8_to_f32(map[photo_color.f32_to_u8(l_old).to_u64()])
+            let dl = l_new - l_old
+            surf.set(x, y, photo_color.Rgba8 {
+                r: photo_color.f32_to_u8(photo_color.u8_to_f32(p.r) + dl)
+                g: photo_color.f32_to_u8(photo_color.u8_to_f32(p.g) + dl)
+                b: photo_color.f32_to_u8(photo_color.u8_to_f32(p.b) + dl)
+                a: p.a
+            })
+        }
+    }
+}

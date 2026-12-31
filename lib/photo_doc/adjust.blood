@@ -1,0 +1,143 @@
+/// Non-destructive adjustment layer & direct pixel adjustment parameter definitions.
+namespace photo_doc
+
+@derive(Copy, std.Json)
+pub struct CurvePoint {
+    pub input: f32 = 0.0
+    pub output: f32 = 0.0
+}
+
+@derive(Copy, std.Json)
+pub struct LevelsChannel {
+    pub in_black: f32 = 0.0
+    pub in_white: f32 = 1.0
+    pub gamma: f32 = 1.0
+    pub out_black: f32 = 0.0
+    pub out_white: f32 = 1.0
+}
+
+@derive(Copy, std.Json)
+pub struct GradientStop {
+    pub position: f32 = 0.0
+    pub color: photo_color.Rgba8 = photo_color.Rgba8 { r: 0, g: 0, b: 0, a: 255 }
+}
+
+/// All supported PhotoCraft adjustment types.
+@derive(std.Json)
+pub enum Adjustment {
+    /// Brightness (-100..100), Contrast (-100..100).
+    BrightnessContrast { brightness: f32 = 0.0, contrast: f32 = 0.0 }
+    /// Master + optional per-channel Levels.
+    Levels {
+        master: LevelsChannel = LevelsChannel {}
+        red: LevelsChannel = LevelsChannel {}
+        green: LevelsChannel = LevelsChannel {}
+        blue: LevelsChannel = LevelsChannel {}
+    }
+    /// Master + per-channel control-point Curves (0..1 -> 0..1).
+    Curves {
+        master: Vec<CurvePoint> = []
+        red: Vec<CurvePoint> = []
+        green: Vec<CurvePoint> = []
+        blue: Vec<CurvePoint> = []
+    }
+    /// Exposure in stops (-5..5), offset (-0.5..0.5), gamma (0.1..5.0).
+    Exposure { exposure: f32 = 0.0, offset: f32 = 0.0, gamma: f32 = 1.0 }
+    /// Vibrance (-100..100), Saturation (-100..100), Temperature (-100..100), Tint (-100..100).
+    Vibrance { vibrance: f32 = 0.0, saturation: f32 = 0.0, temperature: f32 = 0.0, tint: f32 = 0.0 }
+    /// Hue (-180..180 deg), Saturation (-100..100), Lightness (-100..100), Colorize mode.
+    HueSaturation { hue: f32 = 0.0, saturation: f32 = 0.0, lightness: f32 = 0.0, colorize: bool = false }
+    /// Shadows/Midtones/Highlights cyan-red, magenta-green, yellow-blue (-100..100).
+    ColorBalance {
+        shadows_cr: f32 = 0.0
+        shadows_mg: f32 = 0.0
+        shadows_yb: f32 = 0.0
+        midtones_cr: f32 = 0.0
+        midtones_mg: f32 = 0.0
+        midtones_yb: f32 = 0.0
+        highlights_cr: f32 = 0.0
+        highlights_mg: f32 = 0.0
+        highlights_yb: f32 = 0.0
+        preserve_luminosity: bool = true
+    }
+    /// Six-hue Black & White mix weights (default Photoshop weights in %).
+    BlackAndWhite {
+        reds: f32 = 40.0
+        yellows: f32 = 60.0
+        greens: f32 = 40.0
+        cyans: f32 = 60.0
+        blues: f32 = 20.0
+        magentas: f32 = 80.0
+        tint: bool = false
+        tint_color: photo_color.Rgba8 = photo_color.Rgba8 { r: 225, g: 211, b: 179, a: 255 }
+    }
+    /// Photo Filter warming/cooling color wash with density (0..100).
+    PhotoFilter {
+        color: photo_color.Rgba8 = photo_color.Rgba8 { r: 236, g: 138, b: 0, a: 255 }
+        density: f32 = 25.0
+        preserve_luminosity: bool = true
+    }
+    /// 3x3 RGB channel mixing matrix + constant offsets (-2..2).
+    ChannelMixer {
+        rr: f32 = 1.0
+        rg: f32 = 0.0
+        rb: f32 = 0.0
+        rc: f32 = 0.0
+        gr: f32 = 0.0
+        gg: f32 = 1.0
+        gb: f32 = 0.0
+        gc: f32 = 0.0
+        br: f32 = 0.0
+        bg: f32 = 0.0
+        bb: f32 = 1.0
+        bc: f32 = 0.0
+        monochrome: bool = false
+    }
+    /// 3D `.cube` Color Lookup Table text and blend intensity (0..1).
+    ColorLookup { cube_source: str = "", intensity: f32 = 1.0 }
+    /// Invert RGB channels.
+    Invert
+    /// Quantize each channel to `levels` steps (2..255).
+    Posterize { levels: u8 = 4 }
+    /// Binary black/white threshold (0..255).
+    Threshold { level: u8 = 128 }
+    /// Map luminance to a custom gradient.
+    GradientMap { stops: Vec<GradientStop> = [], reverse: bool = false }
+    /// Recover shadows (0..100) and tame highlights (0..100).
+    ShadowsHighlights { shadows: f32 = 0.0, highlights: f32 = 0.0 }
+    /// Desaturate to neutral luminance.
+    Desaturate
+}
+
+pub fn Adjustment.label(a: Adjustment) -> str {
+    match a {
+        .BrightnessContrast { .. } => "Brightness/Contrast"
+        .Levels { .. } => "Levels"
+        .Curves { .. } => "Curves"
+        .Exposure { .. } => "Exposure"
+        .Vibrance { .. } => "Vibrance"
+        .HueSaturation { .. } => "Hue/Saturation"
+        .ColorBalance { .. } => "Color Balance"
+        .BlackAndWhite { .. } => "Black & White"
+        .PhotoFilter { .. } => "Photo Filter"
+        .ChannelMixer { .. } => "Channel Mixer"
+        .ColorLookup { .. } => "Color Lookup"
+        .Invert => "Invert"
+        .Posterize { .. } => "Posterize"
+        .Threshold { .. } => "Threshold"
+        .GradientMap { .. } => "Gradient Map"
+        .ShadowsHighlights { .. } => "Shadows/Highlights"
+        .Desaturate => "Desaturate"
+    }
+}
+
+pub fn identity_curve() -> Vec<CurvePoint> {
+    [CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }]
+}
+
+pub fn default_gradient_stops() -> Vec<GradientStop> {
+    [
+        GradientStop { position: 0.0, color: photo_color.Rgba8.black() },
+        GradientStop { position: 1.0, color: photo_color.Rgba8.white() },
+    ]
+}

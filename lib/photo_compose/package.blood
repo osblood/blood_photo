@@ -1,0 +1,12 @@
+/// Non-destructive layer compositor, 17 adjustments evaluator, pixel filters, vector/gradient/style renderer, and brush engine.
+Package {
+    name: "photo_compose"
+    caps: []
+    deps: [
+        Dep { name: "photo_color", source: .Path { path: "../photo_color" } }
+        Dep { name: "photo_raster", source: .Path { path: "../photo_raster" } }
+        Dep { name: "photo_doc", source: .Path { path: "../photo_doc" } }
+        Dep { name: "color", source: .Blood }
+        Dep { name: "noise", source: .Blood }
+    ]
+}

@@ -1,0 +1,360 @@
+/// Renders Fill layers (solid & 5 gradient styles), Vector Shape layers (SDF anti-aliased),
+/// built-in crisp bitmap text layers, and non-destructive Layer Styles (Drop Shadow, Glow, Stroke, Color Overlay, Bevel).
+namespace photo_compose
+
+/// Render a `FillContent` across a `(width, height)` surface.
+pub fn render_fill(width: u32, height: u32, content: photo_doc.FillContent) -> photo_raster.Surface {
+    match content {
+        .Solid { color } => photo_raster.Surface.filled(width, height, color)
+        .Gradient { gradient } => render_gradient(width, height, gradient)
+    }
+}
+
+/// Render a Linear, Radial, Angle, Reflected, or Diamond gradient.
+pub fn render_gradient(width: u32, height: u32, g: photo_doc.GradientFill) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(width, height)
+    if width == 0 || height == 0 { return out }
+    let cx = width.to_f32() * 0.5
+    let cy = height.to_f32() * 0.5
+    let rad = g.angle_deg * (std.f32.PI / 180.0)
+    let dir_x = rad.cos()
+    let dir_y = rad.sin()
+    let span = std.f32.max(std.f32.min(width.to_f32(), height.to_f32()) * std.f32.max(g.scale, 0.05), 1.0)
+    let half_span = span * 0.5
+    for y in 0..height {
+        let dy = y.to_f32() + 0.5 - cy
+        for x in 0..width {
+            let dx = x.to_f32() + 0.5 - cx
+            let t: f32 = match g.style {
+                .Linear => (dx * dir_x + dy * dir_y) / span + 0.5
+                .Radial => (dx * dx + dy * dy).sqrt() / half_span
+                .Angle => {
+                    let a = std.f32.atan2(dy, dx) - rad
+                    std.f32.rem_euclid(a, std.f32.TAU) / std.f32.TAU
+                }
+                .Reflected => ((dx * dir_x + dy * dir_y) / half_span).abs()
+                .Diamond => (dx.abs() + dy.abs()) / half_span
+            }
+            out.set(x, y, photo_doc.sample_gradient_stops(g.stops.view_of(), t, g.reverse))
+        }
+    }
+    out
+}
+
+// --- Anti-aliased SDF evaluation for Vector Shapes ---
+
+priv fn sdf_rounded_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, radius: f32) -> f32 {
+    let cx = x + w * 0.5
+    let cy = y + h * 0.5
+    let r = std.f32.min(radius, std.f32.min(w, h) * 0.5)
+    let bx = w * 0.5 - r
+    let by = h * 0.5 - r
+    let qx = (px - cx).abs() - bx
+    let qy = (py - cy).abs() - by
+    let out_d = (std.f32.max(qx, 0.0) * std.f32.max(qx, 0.0) + std.f32.max(qy, 0.0) * std.f32.max(qy, 0.0)).sqrt()
+    let in_d = std.f32.min(std.f32.max(qx, qy), 0.0)
+    out_d + in_d - r
+}
+
+priv fn sdf_ellipse(px: f32, py: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
+    let arx = std.f32.max(rx, 0.5)
+    let ary = std.f32.max(ry, 0.5)
+    let nx = (px - cx) / arx
+    let ny = (py - cy) / ary
+    let d = (nx * nx + ny * ny).sqrt()
+    (d - 1.0) * std.f32.min(arx, ary)
+}
+
+priv fn sdf_segment(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let vx = x1 - x0
+    let vy = y1 - y0
+    let wx = px - x0
+    let wy = py - y0
+    let len2 = vx * vx + vy * vy
+    let t = if len2 > 0.00001 { photo_color.clamp01((wx * vx + wy * vy) / len2) } else { 0.0 }
+    let dx = wx - vx * t
+    let dy = wy - vy * t
+    (dx * dx + dy * dy).sqrt()
+}
+
+priv fn sdf_polygon_verts(px: f32, py: f32, verts: [photo_raster.PointF]) -> f32 {
+    let n = verts.len()
+    if n < 3 { return 9999.0 }
+    let min_d: f32 = 999999.0
+    let inside = false
+    let j = n - 1
+    for i in 0..n {
+        let a = verts[i]
+        let b = verts[j]
+        let d = sdf_segment(px, py, a.x, a.y, b.x, b.y)
+        if d < min_d { min_d = d }
+        if (a.y > py) != (b.y > py) {
+            let x_int = (b.x - a.x) * (py - a.y) / (b.y - a.y) + a.x
+            if px < x_int { inside = !inside }
+        }
+        j = i
+    }
+    if inside { -min_d } else { min_d }
+}
+
+priv fn regular_polygon_verts(cx: f32, cy: f32, radius: f32, sides: u32, rot_deg: f32) -> Vec<photo_raster.PointF> {
+    let n = std.num.max(sides, 3u32)
+    let out: Vec<photo_raster.PointF> = []
+    let base = rot_deg * (std.f32.PI / 180.0)
+    for i in 0..n {
+        let a = base + std.f32.TAU * (i.to_f32() / n.to_f32())
+        out.push(photo_raster.PointF { x: cx + radius * a.cos(), y: cy + radius * a.sin() })
+    }
+    out
+}
+
+priv fn star_verts(cx: f32, cy: f32, outer_r: f32, inner_r: f32, points: u32, rot_deg: f32) -> Vec<photo_raster.PointF> {
+    let n = std.num.max(points, 3u32)
+    let total = n * 2
+    let out: Vec<photo_raster.PointF> = []
+    let base = rot_deg * (std.f32.PI / 180.0)
+    for i in 0..total {
+        let r = if i % 2 == 0 { outer_r } else { inner_r }
+        let a = base + std.f32.TAU * (i.to_f32() / total.to_f32())
+        out.push(photo_raster.PointF { x: cx + r * a.cos(), y: cy + r * a.sin() })
+    }
+    out
+}
+
+/// Rasterize a `VectorShape` with anti-aliased fill and stroke.
+pub fn render_shape(width: u32, height: u32, shape: photo_doc.VectorShape) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(width, height)
+    if width == 0 || height == 0 { return out }
+    let fill_surf: Option<photo_raster.Surface> = if shape.fill is .Some(fc) {
+        .Some(render_fill(width, height, fc))
+    } else { .None }
+    let poly: Vec<photo_raster.PointF> = match shape.kind {
+        .Polygon { cx, cy, radius, sides, rotation_deg } => regular_polygon_verts(cx, cy, radius, sides, rotation_deg)
+        .Star { cx, cy, outer_radius, inner_radius, points, rotation_deg } => star_verts(cx, cy, outer_radius, inner_radius, points, rotation_deg)
+        _ => []
+    }
+    let half_sw = shape.stroke_width * 0.5
+    for y in 0..height {
+        let py = y.to_f32() + 0.5
+        for x in 0..width {
+            let px = x.to_f32() + 0.5
+            let sd: f32 = match shape.kind {
+                .Rect { x: rx, y: ry, w, h, radius } => sdf_rounded_rect(px, py, rx, ry, w, h, radius)
+                .Ellipse { cx, cy, rx, ry } => sdf_ellipse(px, py, cx, cy, rx, ry)
+                .Polygon { .. } | .Star { .. } => sdf_polygon_verts(px, py, poly.view_of())
+                .Line { x0, y0, x1, y1, width: lw } => sdf_segment(px, py, x0, y0, x1, y1) - lw * 0.5
+            }
+            let acc = photo_color.Rgba8.clear()
+            if fill_surf is .Some(fs) {
+                let cov = photo_color.clamp01(0.5 - sd)
+                if cov > 0.001 {
+                    let fc = fs.get(x, y)
+                    let a = photo_color.f32_to_u8(photo_color.u8_to_f32(fc.a) * cov)
+                    acc = photo_color.Rgba8 { r: fc.r, g: fc.g, b: fc.b, a }
+                }
+            }
+            if shape.stroke_color is .Some(sc) && shape.stroke_width > 0.0 {
+                let scov = photo_color.clamp01(0.5 - (sd.abs() - half_sw))
+                if scov > 0.001 {
+                    let st = photo_color.Rgba8 { r: sc.r, g: sc.g, b: sc.b, a: photo_color.f32_to_u8(photo_color.u8_to_f32(sc.a) * scov) }
+                    acc = photo_color.composite_pixel(acc, st, .Normal, 1.0, x, y)
+                }
+            }
+            if acc.a > 0 { out.set(x, y, acc) }
+        }
+    }
+    out
+}
+
+// --- Built-in 5x7 crisp bitmap font for headless Text layers ---
+
+priv fn glyph_rows(ch: u8) -> [u8; 7] {
+    let c = if ch >= 'a' && ch <= 'z' { ch - 32 } else { ch }
+    match c {
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11]
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E]
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E]
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C]
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F]
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10]
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E]
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11]
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E]
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C]
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11]
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F]
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11]
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11]
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E]
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10]
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D]
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11]
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E]
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04]
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E]
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04]
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11]
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11]
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04]
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F]
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E]
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E]
+        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F]
+        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E]
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02]
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E]
+        '6' => [0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E]
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08]
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E]
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C]
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00]
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06]
+        ':' => [0x00, 0x06, 0x06, 0x00, 0x06, 0x06, 0x00]
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04]
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10]
+        _ => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+    }
+}
+
+/// Rasterize a `TextLayerData` onto a `(width, height)` surface.
+pub fn render_text_layer(width: u32, height: u32, data: photo_doc.TextLayerData) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(width, height)
+    let scale = std.num.max(1u32, (data.font_size / 7.0).to_u32())
+    let pen_x = data.x.to_i32()
+    let pen_y = data.y.to_i32()
+    for i in 0..data.text.len() {
+        let ch = data.text.byte(i)
+        if ch == '\n' {
+            pen_x = data.x.to_i32()
+            pen_y += (9 * scale).to_i32()
+            continue
+        }
+        let rows = glyph_rows(ch)
+        for row in 0..7u32 {
+            let bits = rows[row.to_u64()]
+            for col in 0..5u32 {
+                let bit = (bits >> (4u32 - col).to_u8()) & 1u8
+                if bit == 0 { continue }
+                for sy in 0..scale {
+                    let extra = if data.bold { scale + 1 } else { scale }
+                    for sx in 0..extra {
+                        let px = pen_x + (col * scale + sx).to_i32()
+                        let py = pen_y + (row * scale + sy).to_i32()
+                        if px >= 0 && py >= 0 && px < width.to_i32() && py < height.to_i32() {
+                            out.set(px.to_u32(), py.to_u32(), data.color)
+                        }
+                    }
+                }
+            }
+        }
+        pen_x += (6 * scale).to_i32()
+    }
+    out
+}
+
+// --- Non-destructive Layer Styles (Drop Shadow, Outer Glow, Color Overlay, Stroke, Inner Shadow) ---
+
+/// Extract an alpha-silhouette colored surface (used for Drop Shadow and Glows).
+priv fn alpha_silhouette(src: photo_raster.Surface, color: photo_color.Rgba8) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(src.width, src.height)
+    for y in 0..src.height {
+        for x in 0..src.width {
+            let a = src.get(x, y).a
+            if a > 0 {
+                out.set(x, y, photo_color.Rgba8 { r: color.r, g: color.g, b: color.b, a })
+            }
+        }
+    }
+    out
+}
+
+/// Apply active `LayerStyles` around and onto a rendered layer surface `layer_surf` (document dimensions).
+pub fn apply_layer_styles(layer_surf: photo_raster.Surface, styles: photo_doc.LayerStyles, fill_opacity: f32) -> photo_raster.Surface {
+    if !styles.has_any_active() {
+        if fill_opacity >= 0.999 { return layer_surf.clone() }
+        let out = layer_surf.clone()
+        for y in 0..out.height {
+            for x in 0..out.width {
+                let p = out.get(x, y)
+                if p.a > 0 {
+                    out.set(x, y, photo_color.Rgba8 { r: p.r, g: p.g, b: p.b, a: photo_color.f32_to_u8(photo_color.u8_to_f32(p.a) * fill_opacity) })
+                }
+            }
+        }
+        return out
+    }
+    let w = layer_surf.width
+    let h = layer_surf.height
+    let result = photo_raster.Surface.new(w, h)
+
+    // 1. Drop Shadow (behind layer)
+    if styles.drop_shadow.enabled {
+        let ds = styles.drop_shadow
+        let rad = ds.angle_deg * (std.f32.PI / 180.0)
+        let ox = (rad.cos() * ds.distance).to_i32()
+        let oy = (rad.sin() * ds.distance).to_i32()
+        let sil = alpha_silhouette(layer_surf, ds.color)
+        let blurred = if ds.blur_radius > 0.25 { filter_gaussian_blur(sil, ds.blur_radius * 0.5) } else { sil }
+        result.blit(blurred, ox, oy, ds.blend_mode, ds.opacity)
+    }
+
+    // 2. Outer Glow (behind layer)
+    if styles.outer_glow.enabled {
+        let og = styles.outer_glow
+        let sil = alpha_silhouette(layer_surf, og.color)
+        let blurred = if og.blur_radius > 0.25 { filter_gaussian_blur(sil, og.blur_radius * 0.5) } else { sil }
+        result.blit(blurred, 0, 0, og.blend_mode, og.opacity)
+    }
+
+    // 3. Outside Stroke (behind layer)
+    if styles.stroke.enabled && styles.stroke.size > 0.0 && (styles.stroke.position is .Outside || styles.stroke.position is .Center) {
+        let st = styles.stroke
+        let r = std.num.max(1i32, std.f32.floor(st.size + 0.5).to_i32())
+        let stroke_surf = photo_raster.Surface.new(w, h)
+        for y in 0..h {
+            for x in 0..w {
+                let max_a: u8 = 0
+                let dy = -r
+                while dy <= r {
+                    let ny = y.to_i32() + dy
+                    if ny >= 0 && ny < h.to_i32() {
+                        let dx = -r
+                        while dx <= r {
+                            if dx * dx + dy * dy <= r * r {
+                                let nx = x.to_i32() + dx
+                                if nx >= 0 && nx < w.to_i32() {
+                                    let a = layer_surf.get(nx.to_u32(), ny.to_u32()).a
+                                    if a > max_a { max_a = a }
+                                }
+                            }
+                            dx += 1
+                        }
+                    }
+                    dy += 1
+                }
+                if max_a > 0 {
+                    stroke_surf.set(x, y, photo_color.Rgba8 { r: st.color.r, g: st.color.g, b: st.color.b, a: max_a })
+                }
+            }
+        }
+        result.blit(stroke_surf, 0, 0, st.blend_mode, st.opacity)
+    }
+
+    // 4. Layer pixels with fill_opacity
+    result.blit(layer_surf, 0, 0, .Normal, fill_opacity)
+
+    // 5. Color Overlay (clipped to layer alpha)
+    if styles.color_overlay.enabled {
+        let co = styles.color_overlay
+        for y in 0..h {
+            for x in 0..w {
+                let orig_a = layer_surf.get(x, y).a
+                if orig_a == 0 { continue }
+                let ov = photo_color.Rgba8 { r: co.color.r, g: co.color.g, b: co.color.b, a: orig_a }
+                result.blend_at(x, y, ov, co.blend_mode, co.opacity)
+            }
+        }
+    }
+
+    result
+}

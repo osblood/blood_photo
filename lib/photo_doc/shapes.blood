@@ -1,0 +1,72 @@
+/// Fill layers (Solid, Gradient) and resolution-independent Vector Shape layers.
+namespace photo_doc
+
+@derive(Copy, Eq, std.Json)
+pub enum GradientStyle {
+    Linear
+    Radial
+    Angle
+    Reflected
+    Diamond
+}
+
+@derive(std.Json)
+pub struct GradientFill {
+    pub style: GradientStyle = .Linear
+    pub angle_deg: f32 = 90.0
+    pub scale: f32 = 1.0
+    pub reverse: bool = false
+    pub stops: Vec<GradientStop> = []
+}
+
+@derive(std.Json)
+pub enum FillContent {
+    Solid { color: photo_color.Rgba8 }
+    Gradient { gradient: GradientFill }
+}
+
+@derive(Copy, std.Json)
+pub enum VectorShapeKind {
+    Rect { x: f32, y: f32, w: f32, h: f32, radius: f32 = 0.0 }
+    Ellipse { cx: f32, cy: f32, rx: f32, ry: f32 }
+    Polygon { cx: f32, cy: f32, radius: f32, sides: u32 = 6, rotation_deg: f32 = 0.0 }
+    Star { cx: f32, cy: f32, outer_radius: f32, inner_radius: f32, points: u32 = 5, rotation_deg: f32 = -90.0 }
+    Line { x0: f32, y0: f32, x1: f32, y1: f32, width: f32 = 3.0 }
+}
+
+@derive(std.Json)
+pub struct VectorShape {
+    pub kind: VectorShapeKind
+    pub fill: Option<FillContent> = .None
+    pub stroke_color: Option<photo_color.Rgba8> = .None
+    pub stroke_width: f32 = 0.0
+}
+
+@derive(std.Json)
+pub struct TextLayerData {
+    pub text: str = ""
+    pub x: f32 = 24.0
+    pub y: f32 = 48.0
+    pub font_size: f32 = 24.0
+    pub color: photo_color.Rgba8 = photo_color.Rgba8 { r: 255, g: 255, b: 255, a: 255 }
+    pub bold: bool = false
+}
+
+/// Evaluate a gradient's color stops at normalized position `t` in `0.0..=1.0`.
+pub fn sample_gradient_stops(stops: [GradientStop], t_in: f32, reverse: bool) -> photo_color.Rgba8 {
+    if stops.is_empty() { return photo_color.Rgba8.black() }
+    let t = photo_color.clamp01(if reverse { 1.0 - t_in } else { t_in })
+    if stops.len() == 1 || t <= stops[0].position { return stops[0].color }
+    let last = stops.len() - 1
+    if t >= stops[last].position { return stops[last].color }
+    for i in 0..last {
+        let a = stops[i]
+        let b = stops[i + 1]
+        if t >= a.position && t <= b.position {
+            let span = b.position - a.position
+            if span <= 0.00001 { return b.color }
+            return photo_color.lerp_rgba8(a.color, b.color, (t - a.position) / span)
+        }
+    }
+    stops[last].color
+}

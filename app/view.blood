@@ -1,0 +1,320 @@
+/// Native GPU PoraUI desktop workspace for Blood Photo (`hphoto`):
+/// Top Toolbar, Left Tool Rail + Swatches, Center Live Canvas Viewport, Right Inspector (Layers/Adjust/Filters/Stats), and Status Bar.
+namespace hphoto
+
+priv fn draw_topbar(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    poraui.surface(mut v, "topbar", t, .Secondary, ui.Box { w: .Fill, h: .Fixed(48.0), pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+        v.row("bar_row", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            poraui.heading(mut v, "brand", "Blood Photo", t, .H4)
+            let doc_label = if s.empty_mode { "No Document" } else { "${s.session.doc.name} (${s.session.doc.width}x${s.session.doc.height})" }
+            poraui.chip(mut v, "doc_chip", doc_label, t, poraui.Chip { color: .Accent })
+            poraui.separator(mut v, "sep1", .Vertical, t)
+            poraui.button(mut v, "btn_demo", "Demo", t, poraui.Button { variant: .Secondary, size: .Sm }, .NewDemoDoc)
+            poraui.button(mut v, "btn_blank", "Blank", t, poraui.Button { variant: .Ghost, size: .Sm }, .NewBlankDoc)
+            poraui.button(mut v, "btn_undo", "Undo", t, poraui.Button { variant: .Ghost, size: .Sm, disabled: !s.session.history.can_undo() }, .Undo)
+            poraui.button(mut v, "btn_redo", "Redo", t, poraui.Button { variant: .Ghost, size: .Sm, disabled: !s.session.history.can_redo() }, .Redo)
+            poraui.button(mut v, "btn_stroke", "Stroke", t, poraui.Button { variant: .Secondary, size: .Sm }, .PaintDemoStroke)
+            poraui.button(mut v, "btn_flatten", "Flatten", t, poraui.Button { variant: .Ghost, size: .Sm }, .FlattenDoc)
+            v.spacer("sp", .Fill, .Hug)
+            poraui.button(mut v, "btn_zoom_out", "-", t, poraui.Button { variant: .Ghost, size: .Sm }, .ZoomOut)
+            let z_pct = (s.session.zoom * 100.0).to_u32()
+            poraui.button(mut v, "btn_zoom_reset", "${z_pct}%", t, poraui.Button { variant: .Ghost, size: .Sm }, .ZoomReset)
+            poraui.button(mut v, "btn_zoom_in", "+", t, poraui.Button { variant: .Ghost, size: .Sm }, .ZoomIn)
+            poraui.button(mut v, "btn_theme", if s.dark { "Light" } else { "Dark" }, t, poraui.Button { variant: .Secondary, size: .Sm }, .ToggleTheme)
+        }
+    }
+}
+
+priv fn draw_tool_rail(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let tools: [(str, str, photo_engine.ToolKind); 10] = [
+        ("tool_move", "Move (V)", .Move),
+        ("tool_marquee", "Marquee (M)", .MarqueeRect),
+        ("tool_wand", "Wand (W)", .MagicWand),
+        ("tool_brush", "Brush (B)", .Brush),
+        ("tool_eraser", "Eraser (E)", .Eraser),
+        ("tool_bucket", "Fill (G)", .PaintBucket),
+        ("tool_shape", "Shape (U)", .ShapeEllipse),
+        ("tool_text", "Type (T)", .Text),
+        ("tool_dropper", "Sample (I)", .Eyedropper),
+        ("tool_zoom", "Zoom (Z)", .Zoom),
+    ]
+    poraui.surface(mut v, "tool_rail", t, .Default, ui.Box { w: .Fixed(148.0), h: .Fill, gap: 6.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        poraui.text(mut v, "tools_hdr", "TOOLS", t, poraui.Text { muted: true, size: t.font_xs })
+        for (key, label, kind) in tools {
+            let active = s.session.active_tool == kind
+            poraui.toggle_button(
+                mut v,
+                key,
+                label,
+                active,
+                t,
+                poraui.Button { variant: if active { .Primary } else { .Ghost }, color: if active { .Accent } else { .Default }, size: .Sm, full_width: true },
+                .SelectTool(kind),
+            )
+        }
+        v.spacer("rail_sp", .Hug, .Fill)
+        poraui.separator(mut v, "sw_sep", .Horizontal, t)
+        poraui.text(mut v, "sw_hdr", "COLORS", t, poraui.Text { muted: true, size: t.font_xs })
+        v.row("fg_bg", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            let fg = s.session.fg_color
+            let bg = s.session.bg_color
+            let fg_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(fg.r, fg.g, fg.b, 1.0)), radius: 4.0 })
+            let bg_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(bg.r, bg.g, bg.b, 1.0)), radius: 4.0 })
+            v.rect("fg_box", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: fg_st })
+            v.rect("bg_box", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: bg_st })
+            poraui.button(mut v, "btn_swap", "Swap", t, poraui.Button { variant: .Secondary, size: .Sm }, .SwapColors)
+        }
+        v.row("swatches", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            let pal: [(str, u8, u8, u8); 5] = [
+                ("sw_red", 235, 87, 87),
+                ("sw_amber", 242, 180, 65),
+                ("sw_green", 64, 192, 128),
+                ("sw_blue", 68, 138, 255),
+                ("sw_white", 245, 245, 248),
+            ]
+            for (k, r, g, b) in pal {
+                let st = v.style(ui.Style { bg: .Some(ui.Color.srgb(r, g, b, 1.0)), color: .Some(ui.Color.clear()), radius: 4.0 })
+                v.button_box(k, "Swatch", .Fixed(20.0), .Fixed(20.0), st, .PickSwatch(r, g, b))
+            }
+        }
+    }
+}
+
+/// Draw the center canvas viewport: uses GPU `ui.ImageId` when live, or a crisp cell-sampled mosaic fallback for headless snapshots.
+priv fn draw_canvas(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let well_bg = if s.dark { ui.Color.srgb(22, 24, 30, 1.0) } else { ui.Color.srgb(226, 229, 236, 1.0) }
+    let well_st = v.style(ui.Style { bg: .Some(well_bg), clip_children: true })
+    v.col("viewport", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0), style: well_st }) { mut v =>
+        if s.empty_mode {
+            poraui.empty_state(
+                mut v,
+                "empty_canvas",
+                t,
+                poraui.EmptyState {
+                    title: "Start a Blood Photo canvas"
+                    description: "Open a PSD, ORA, PNG, JPEG, or create a layered composition with live adjustments and filters."
+                    icon: .Some(.Image)
+                },
+            ) { mut v =>
+                v.row("empty_acts", ui.Box { gap: 10.0 }) { mut v =>
+                    poraui.button(mut v, "open_demo", "Open Sunset Demo", t, poraui.Button { variant: .Primary, color: .Accent }, .NewDemoDoc)
+                    poraui.button(mut v, "open_blank", "New Blank Canvas", t, poraui.Button { variant: .Secondary }, .NewBlankDoc)
+                }
+            }
+            return
+        }
+        let cw = std.f32.clamp(s.session.doc.width.to_f32() * 1.9 * s.session.zoom, 180.0, 700.0)
+        let ch = std.f32.clamp(s.session.doc.height.to_f32() * 1.9 * s.session.zoom, 120.0, 540.0)
+        let frame_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(16, 18, 22, 1.0)), radius: 6.0, clip_children: true })
+        v.stack("canvas_frame", ui.Box { w: .Fixed(cw), h: .Fixed(ch), style: frame_st }) { mut v =>
+            if !s.canvas_image.is_none() {
+                v.image("canvas_img", ui.Size { w: cw, h: ch }, s.canvas_image)
+            } else {
+                // Headless capture / harness pixel preview rendered directly via PaintRect grid.
+                let cols: u32 = 128
+                let rows: u32 = 88
+                let cell_w = cw / cols.to_f32()
+                let cell_h = ch / rows.to_f32()
+                let pw = s.preview.width
+                let ph = s.preview.height
+                if pw > 0 && ph > 0 {
+                    for gy in 0..rows {
+                        let sy = ((gy.to_u64() * ph.to_u64()) / rows.to_u64()).to_u32()
+                        let py = gy.to_f32() * cell_h
+                        for gx in 0..cols {
+                            let sx = ((gx.to_u64() * pw.to_u64()) / cols.to_u64()).to_u32()
+                            let c = s.preview.get(sx, sy)
+                            let _ = v.paint_rect(ui.PaintRect {
+                                at: ui.Rect.new(gx.to_f32() * cell_w, py, cell_w + 0.6, cell_h + 0.6)
+                                fill: ui.Color.srgb(c.r, c.g, c.b, 1.0)
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        v.row("canvas_meta", ui.Box { gap: 12.0, pad: ui.Insets { top: 10.0 } }) { mut v =>
+            poraui.text(mut v, "meta_size", "${s.session.doc.width}x${s.session.doc.height} px • RGB/8", t, poraui.Text { muted: true, size: t.font_xs })
+            poraui.text(mut v, "meta_tool", "Active Tool: ${s.session.active_tool.label()}", t, poraui.Text { muted: true, size: t.font_xs })
+            let mean_i = s.hist.mean_luma.to_u32()
+            poraui.text(mut v, "meta_luma", "Mean Luma: $mean_i", t, poraui.Text { muted: true, size: t.font_xs })
+        }
+    }
+}
+
+priv fn draw_layers_tab(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.col("layers_panel", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        v.row("layer_add_row", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            poraui.button(mut v, "add_px", "+ Pixel", t, poraui.Button { variant: .Secondary, size: .Sm }, .AddPixelLayer)
+            poraui.button(mut v, "add_sh", "+ Shape", t, poraui.Button { variant: .Secondary, size: .Sm }, .AddShapeLayer)
+            poraui.button(mut v, "add_tx", "+ Text", t, poraui.Button { variant: .Secondary, size: .Sm }, .AddTextLayer)
+        }
+        if !s.session.doc.layers.is_empty() {
+            let active = std.num.min(s.session.active_layer, s.session.doc.layers.len() - 1)
+            let cur = s.session.doc.layers[active]
+            v.row("blend_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                poraui.button(mut v, "btn_blend", "Blend: ${cur.blend_mode.label()}", t, poraui.Button { variant: .Secondary, size: .Sm }, .CycleBlendMode)
+                poraui.button(mut v, "btn_dup", "Dup", t, poraui.Button { variant: .Ghost, size: .Sm }, .DuplicateLayer)
+                poraui.button(mut v, "btn_del", "Del", t, poraui.Button { variant: .DangerSoft, size: .Sm }, .DeleteLayer)
+            }
+            poraui.slider(mut v, "op_slider", "Opacity ${(cur.opacity * 100.0).to_u32()}%", cur.opacity, t, poraui.Slider { min: 0.0, max: 1.0, step: 0.05 }) { val => .SetLayerOpacity(val) }
+            v.row("order_row", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                poraui.button(mut v, "btn_up", "Move Up", t, poraui.Button { variant: .Ghost, size: .Sm }, .MoveLayerUp)
+                poraui.button(mut v, "btn_down", "Move Down", t, poraui.Button { variant: .Ghost, size: .Sm }, .MoveLayerDown)
+            }
+        }
+        poraui.separator(mut v, "l_sep", .Horizontal, t)
+        // Display layers top-to-bottom like Photoshop / PhotoCraft.
+        let n = s.session.doc.layers.len()
+        let rev = n
+        while rev > 0 {
+            rev -= 1
+            let l = s.session.doc.layers[rev]
+            let is_sel = rev == s.session.active_layer
+            let row_bg = if is_sel { t.soft(.Accent, false) } else { t.surface }
+            let row_st = v.style(ui.Style { bg: .Some(poraui.ink(row_bg)), radius: 6.0 })
+            v.row("layer_$rev", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0), style: row_st }) { mut v =>
+                let eye = if l.visible { "On" } else { "Off" }
+                poraui.button(mut v, "vis_$rev", eye, t, poraui.Button { variant: if l.visible { .Secondary } else { .Ghost }, size: .Sm }, .ToggleLayerVisible(rev))
+                let pct = (l.opacity * 100.0).to_u32()
+                let title = "${l.name} (${l.kind.type_name()}, ${pct}%)"
+                poraui.button(mut v, "sel_$rev", title, t, poraui.Button { variant: .Ghost, size: .Sm, full_width: true }, .SelectLayer(rev))
+            }
+        }
+    }
+}
+
+priv fn draw_adjust_tab(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.col("adjust_panel", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        poraui.text(mut v, "adj_title", "LIVE ADJUSTMENT LAYER", t, poraui.Text { muted: true, size: t.font_xs })
+        poraui.slider(mut v, "sl_bright", "Brightness ${s.adj_brightness.to_i32()}", s.adj_brightness, t, poraui.Slider { min: -100.0, max: 100.0, step: 2.0 }) { val => .SetBrightness(val) }
+        poraui.slider(mut v, "sl_contrast", "Contrast ${s.adj_contrast.to_i32()}", s.adj_contrast, t, poraui.Slider { min: -100.0, max: 100.0, step: 2.0 }) { val => .SetContrast(val) }
+        poraui.slider(mut v, "sl_vibrance", "Vibrance ${s.adj_vibrance.to_i32()}", s.adj_vibrance, t, poraui.Slider { min: -100.0, max: 100.0, step: 2.0 }) { val => .SetVibrance(val) }
+        poraui.button(mut v, "btn_apply_adj", "Add Adjustment Layer", t, poraui.Button { variant: .Primary, color: .Accent, size: .Sm, full_width: true }, .ApplyLiveAdjust)
+        poraui.separator(mut v, "adj_sep", .Horizontal, t)
+        poraui.text(mut v, "preset_hdr", "ONE-CLICK PRESETS", t, poraui.Text { muted: true, size: t.font_xs })
+        let presets: [(str, str, str, str); 8] = [
+            ("adj_bw", "Black & White", "layer.newAdjustmentLayer.blackAndWhite", "{}"),
+            ("adj_warm", "Warming Filter", "layer.newAdjustmentLayer.photoFilter", "{\"color\":\"#ec8a00\",\"density\":35}"),
+            ("adj_cool", "Cooling Filter", "layer.newAdjustmentLayer.photoFilter", "{\"color\":\"#3b82f6\",\"density\":30}"),
+            ("adj_curves", "S-Curve Punch", "layer.newAdjustmentLayer.curves", "{\"lift\":0.04,\"mid\":0.54,\"gain\":0.98}"),
+            ("adj_inv", "Invert", "layer.newAdjustmentLayer.invert", "{}"),
+            ("adj_post", "Posterize (5)", "layer.newAdjustmentLayer.posterize", "{\"levels\":5}"),
+            ("adj_auto_tone", "Auto Tone", "adjust.autoTone", "{}"),
+            ("adj_eq", "Equalize", "adjust.equalize", "{}"),
+        ]
+        for (k, lbl, cmd, par) in presets {
+            poraui.button(mut v, k, lbl, t, poraui.Button { variant: .Secondary, size: .Sm, full_width: true }, .ApplyCommand(cmd.clone(), par.clone()))
+        }
+    }
+}
+
+priv fn draw_filters_tab(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.col("filters_panel", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        poraui.text(mut v, "flt_hdr", "PIXEL FILTERS (ACTIVE LAYER)", t, poraui.Text { muted: true, size: t.font_xs })
+        let filters: [(str, str, str, str); 10] = [
+            ("flt_gauss", "Gaussian Blur (4 px)", "filter.blur.gaussian", "{\"radius\":4.0}"),
+            ("flt_motion", "Motion Blur (10 px)", "filter.blur.motion", "{\"angle\":0,\"distance\":10}"),
+            ("flt_unsharp", "Unsharp Mask", "filter.sharpen.unsharpMask", "{\"amount\":120,\"radius\":2.0,\"threshold\":0}"),
+            ("flt_vignette", "Lens Vignette", "filter.lens.vignette", "{\"strength\":0.55,\"midpoint\":0.35}"),
+            ("flt_pixelate", "Mosaic Pixelate", "filter.pixelate.mosaic", "{\"cell_size\":8}"),
+            ("flt_twirl", "Distort: Twirl", "filter.distort.twirl", "{\"angle\":150}"),
+            ("flt_wave", "Distort: Wave", "filter.distort.wave", "{\"amplitude\":6,\"wavelength\":26}"),
+            ("flt_edges", "Find Edges (Sobel)", "filter.stylize.findEdges", "{}"),
+            ("flt_emboss", "Emboss", "filter.stylize.emboss", "{\"angle\":135,\"height\":2,\"amount\":120}"),
+            ("flt_ca", "Chromatic Aberration", "filter.lens.chromaticAberration", "{\"shift\":5}"),
+        ]
+        for (k, lbl, cmd, par) in filters {
+            poraui.button(mut v, k, lbl, t, poraui.Button { variant: .Secondary, size: .Sm, full_width: true }, .ApplyCommand(cmd.clone(), par.clone()))
+        }
+    }
+}
+
+priv fn draw_stats_tab(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.col("stats_panel", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        poraui.text(mut v, "hist_hdr", "LUMINANCE HISTOGRAM", t, poraui.Text { muted: true, size: t.font_xs })
+        let box_w: f32 = 256.0
+        let box_h: f32 = 96.0
+        let hbg = v.style(ui.Style { bg: .Some(ui.Color.srgb(20, 22, 28, 1.0)), radius: 6.0 })
+        v.stack("hist_graph", ui.Box { w: .Fixed(box_w), h: .Fixed(box_h), style: hbg }) { mut v =>
+            let buckets = Vec.filled<u64>(32, 0u64)
+            let peak: u64 = 1
+            for i in 0..256u64 {
+                let b = i / 8
+                buckets[b] += s.hist.luma[i]
+                if buckets[b] > peak { peak = buckets[b] }
+            }
+            let bw = box_w / 32.0
+            for b in 0..32u64 {
+                let h = (buckets[b].to_f32() / peak.to_f32()) * (box_h - 8.0)
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(b.to_f32() * bw + 1.0, box_h - h - 2.0, bw - 2.0, h)
+                    fill: ui.Color.srgb(120, 185, 255, 0.9)
+                })
+            }
+        }
+        poraui.text(mut v, "st_mean", "Mean Luma: ${s.hist.mean_luma.to_u32()}  •  Median: ${s.hist.median_luma}", t, poraui.Text { size: t.font_sm })
+        poraui.text(mut v, "st_std", "Std Dev: ${s.hist.std_dev_luma.to_u32()}  •  Pixels: ${s.hist.pixel_count}", t, poraui.Text { muted: true, size: t.font_xs })
+        poraui.separator(mut v, "st_sep", .Horizontal, t)
+        poraui.text(mut v, "his_hdr", "HISTORY (${s.session.history.entries.len()} STATES)", t, poraui.Text { muted: true, size: t.font_xs })
+        let labels = s.session.history.labels()
+        let start = if labels.len() > 8 { labels.len() - 8 } else { 0 }
+        for i in start..labels.len() {
+            let mark = if i == s.session.history.cursor { "▶ " } else { "  " }
+            poraui.text(mut v, "hist_$i", "$mark${labels[i]}", t, poraui.Text { size: t.font_xs })
+        }
+    }
+}
+
+priv fn draw_inspector(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    poraui.surface(mut v, "inspector", t, .Default, ui.Box { w: .Fixed(296.0), h: .Fill, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.row("tab_bar", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            poraui.toggle_button(mut v, "tab_layers", "Layers", s.right_tab == .Layers, t, poraui.Button { size: .Sm, variant: if s.right_tab == .Layers { .Primary } else { .Ghost }, color: if s.right_tab == .Layers { .Accent } else { .Default } }, .SetTab(.Layers))
+            poraui.toggle_button(mut v, "tab_adjust", "Adjust", s.right_tab == .Adjust, t, poraui.Button { size: .Sm, variant: if s.right_tab == .Adjust { .Primary } else { .Ghost }, color: if s.right_tab == .Adjust { .Accent } else { .Default } }, .SetTab(.Adjust))
+            poraui.toggle_button(mut v, "tab_filters", "Filters", s.right_tab == .Filters, t, poraui.Button { size: .Sm, variant: if s.right_tab == .Filters { .Primary } else { .Ghost }, color: if s.right_tab == .Filters { .Accent } else { .Default } }, .SetTab(.Filters))
+            poraui.toggle_button(mut v, "tab_stats", "Stats", s.right_tab == .Stats, t, poraui.Button { size: .Sm, variant: if s.right_tab == .Stats { .Primary } else { .Ghost }, color: if s.right_tab == .Stats { .Accent } else { .Default } }, .SetTab(.Stats))
+        }
+        poraui.separator(mut v, "insp_sep", .Horizontal, t)
+        match s.right_tab {
+            .Layers => draw_layers_tab(s, mut v)
+            .Adjust => draw_adjust_tab(s, mut v)
+            .Filters => draw_filters_tab(s, mut v)
+            .Stats => draw_stats_tab(s, mut v)
+        }
+    }
+}
+
+priv fn draw_statusbar(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    poraui.surface(mut v, "statusbar", t, .Secondary, ui.Box { w: .Fill, h: .Fixed(30.0), pad: ui.Insets.xy(12.0, 4.0) }) { mut v =>
+        v.row("st_row", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 14.0 }) { mut v =>
+            poraui.text(mut v, "status_msg", s.status, t, poraui.Text { size: t.font_xs })
+            v.spacer("st_sp", .Fill, .Hug)
+            poraui.text(mut v, "status_layers", "Layers: ${s.session.doc.layers.len()}", t, poraui.Text { muted: true, size: t.font_xs })
+            poraui.text(mut v, "status_hist", "History: ${s.session.history.cursor + 1}/${s.session.history.entries.len()}", t, poraui.Text { muted: true, size: t.font_xs })
+        }
+    }
+}
+
+/// Top-level draw function for Blood Photo desktop window.
+pub fn draw_editor(s: Model, mut v: ui.View<Msg>) {
+    poraui.page(mut v, "root", s.theme) { mut v =>
+        v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            draw_topbar(s, mut v)
+            v.row("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                draw_tool_rail(s, mut v)
+                draw_canvas(s, mut v)
+                draw_inspector(s, mut v)
+            }
+            draw_statusbar(s, mut v)
+        }
+    }
+}

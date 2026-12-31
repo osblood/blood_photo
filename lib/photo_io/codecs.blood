@@ -1,0 +1,434 @@
+/// Flat raster codecs (PNG, JPEG, BMP, GIF, WebP, SVG via Blood std pkgs + pure-Blood QOI, TGA, PPM)
+/// and unified Document load/save dispatcher across flat and layered formats.
+namespace photo_io
+
+pub struct Error {
+    pub message: str
+}
+
+/// Supported file formats.
+@derive(Copy, Eq, std.Json)
+pub enum Format {
+    Png
+    Jpeg
+    Bmp
+    Gif
+    Webp
+    Svg
+    Qoi
+    Tga
+    Ppm
+    Bphoto
+    Ora
+    Psd
+}
+
+@derive(Copy)
+pub struct ExportOptions {
+    pub format: Option<Format> = .None
+    pub quality: u32 = 90
+}
+
+pub fn Format.ext(f: Format) -> str {
+    match f {
+        .Png => "png"
+        .Jpeg => "jpg"
+        .Bmp => "bmp"
+        .Gif => "gif"
+        .Webp => "webp"
+        .Svg => "svg"
+        .Qoi => "qoi"
+        .Tga => "tga"
+        .Ppm => "ppm"
+        .Bphoto => "bphoto"
+        .Ora => "ora"
+        .Psd => "psd"
+    }
+}
+
+/// Guess format from filename extension.
+pub fn format_from_path(path: str) -> Option<Format> {
+    let low = std.text.ascii_lower_str(path.trim())
+    if low.ends_with(".png") { return .Some(.Png) }
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") { return .Some(.Jpeg) }
+    if low.ends_with(".bmp") { return .Some(.Bmp) }
+    if low.ends_with(".gif") { return .Some(.Gif) }
+    if low.ends_with(".webp") { return .Some(.Webp) }
+    if low.ends_with(".svg") { return .Some(.Svg) }
+    if low.ends_with(".qoi") { return .Some(.Qoi) }
+    if low.ends_with(".tga") { return .Some(.Tga) }
+    if low.ends_with(".ppm") || low.ends_with(".pnm") { return .Some(.Ppm) }
+    if low.ends_with(".bphoto") || low.ends_with(".pcraft") { return .Some(.Bphoto) }
+    if low.ends_with(".ora") { return .Some(.Ora) }
+    if low.ends_with(".psd") { return .Some(.Psd) }
+    .None
+}
+
+/// Parse explicit format string (`png`, `jpg`, `psd`, `ora`, `bphoto`, `qoi`, `tga`, `ppm`, `bmp`, `gif`).
+pub fn parse_format(name: str) -> Option<Format> {
+    match std.text.ascii_lower_str(name.trim()) {
+        "png" => .Some(.Png)
+        "jpg" | "jpeg" => .Some(.Jpeg)
+        "bmp" => .Some(.Bmp)
+        "gif" => .Some(.Gif)
+        "webp" => .Some(.Webp)
+        "svg" => .Some(.Svg)
+        "qoi" => .Some(.Qoi)
+        "tga" => .Some(.Tga)
+        "ppm" | "pnm" => .Some(.Ppm)
+        "bphoto" | "pcraft" => .Some(.Bphoto)
+        "ora" => .Some(.Ora)
+        "psd" => .Some(.Psd)
+        _ => .None
+    }
+}
+
+/// Sniff magic bytes to detect format when extension is absent or ambiguous.
+pub fn sniff_format(bytes: [u8]) -> Option<Format> {
+    if bytes.len() >= 8 && bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' { return .Some(.Png) }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF { return .Some(.Jpeg) }
+    if bytes.len() >= 4 && bytes[0] == '8' && bytes[1] == 'B' && bytes[2] == 'P' && bytes[3] == 'S' { return .Some(.Psd) }
+    if bytes.len() >= 4 && bytes[0] == 'q' && bytes[1] == 'o' && bytes[2] == 'i' && bytes[3] == 'f' { return .Some(.Qoi) }
+    if bytes.len() >= 2 && bytes[0] == 'B' && bytes[1] == 'M' { return .Some(.Bmp) }
+    if bytes.len() >= 6 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' { return .Some(.Gif) }
+    if bytes.len() >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' && bytes[8] == 'W' && bytes[9] == 'E' { return .Some(.Webp) }
+    if bytes.len() >= 2 && bytes[0] == 'P' && (bytes[1] == '6' || bytes[1] == '3') { return .Some(.Ppm) }
+    if bytes.len() >= 4 && bytes[0] == 'P' && bytes[1] == 'K' && bytes[2] == 0x03 && bytes[3] == 0x04 {
+        if (try zip.Archive.from_bytes(bytes)) is .Ok(z) {
+            if z.find("stack.xml").is_some() { return .Some(.Ora) }
+            if z.find("manifest.json").is_some() { return .Some(.Bphoto) }
+        }
+    }
+    .None
+}
+
+// --- Pure Blood QOI (Quite OK Image) lossless RGBA codec ---
+
+priv fn qoi_hash(r: u8, g: u8, b: u8, a: u8) -> u64 {
+    ((r.to_u64() * 3 + g.to_u64() * 5 + b.to_u64() * 7 + a.to_u64() * 11) % 64)
+}
+
+/// Encode RGBA8 surface to QOI format.
+pub fn encode_qoi(s: photo_raster.Surface) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(14 + s.data.len() + 8)
+    out.push_str("qoif")
+    out.push_u32_be(s.width)
+    out.push_u32_be(s.height)
+    out.push_byte(4)
+    out.push_byte(0)
+    let index = Vec.filled<photo_color.Rgba8>(64, photo_color.Rgba8.clear())
+    let prev = photo_color.Rgba8 { r: 0, g: 0, b: 0, a: 255 }
+    let run: u8 = 0
+    let total = s.width.to_u64() * s.height.to_u64()
+    for i in 0..total {
+        let off = i * 4
+        let px = photo_color.Rgba8 { r: s.data[off], g: s.data[off + 1], b: s.data[off + 2], a: s.data[off + 3] }
+        if px == prev {
+            run += 1
+            if run == 62 || i + 1 == total {
+                out.push_byte(0xC0u8 | (run - 1))
+                run = 0
+            }
+        } else {
+            if run > 0 {
+                out.push_byte(0xC0u8 | (run - 1))
+                run = 0
+            }
+            let hi = qoi_hash(px.r, px.g, px.b, px.a)
+            if index[hi] == px {
+                out.push_byte(hi.to_u8())
+            } else {
+                index[hi] = px
+                if px.a == prev.a {
+                    let vr = px.r.to_i32() - prev.r.to_i32()
+                    let vg = px.g.to_i32() - prev.g.to_i32()
+                    let vb = px.b.to_i32() - prev.b.to_i32()
+                    let vgr = vr - vg
+                    let vgb = vb - vg
+                    if vr > -3 && vr < 2 && vg > -3 && vg < 2 && vb > -3 && vb < 2 {
+                        let byte: u8 = 0x40u8 | (((vr + 2) << 4) | ((vg + 2) << 2) | (vb + 2)).to_u8()
+                        out.push_byte(byte)
+                    } else if vgr > -9 && vgr < 8 && vg > -33 && vg < 32 && vgb > -9 && vgb < 8 {
+                        out.push_byte(0x80u8 | (vg + 32).to_u8())
+                        out.push_byte((((vgr + 8) << 4) | (vgb + 8)).to_u8())
+                    } else {
+                        out.push_byte(0xFEu8)
+                        out.push_byte(px.r)
+                        out.push_byte(px.g)
+                        out.push_byte(px.b)
+                    }
+                } else {
+                    out.push_byte(0xFFu8)
+                    out.push_byte(px.r)
+                    out.push_byte(px.g)
+                    out.push_byte(px.b)
+                    out.push_byte(px.a)
+                }
+            }
+            prev = px
+        }
+    }
+    for _ in 0..7 { out.push_byte(0) }
+    out.push_byte(1)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decode QOI image bytes to RGBA8 surface.
+pub fn decode_qoi(bytes: [u8]) -> photo_raster.Surface fails { Error } {
+    if bytes.len() < 22 || bytes[0] != 'q' || bytes[1] != 'o' || bytes[2] != 'i' || bytes[3] != 'f' {
+        fail Error { message: "Invalid QOI header" }
+    }
+    let w = (bytes[4].to_u32() << 24) | (bytes[5].to_u32() << 16) | (bytes[6].to_u32() << 8) | bytes[7].to_u32()
+    let h = (bytes[8].to_u32() << 24) | (bytes[9].to_u32() << 16) | (bytes[10].to_u32() << 8) | bytes[11].to_u32()
+    if w == 0 || h == 0 || w.to_u64() * h.to_u64() > 67108864u64 {
+        fail Error { message: "QOI dimensions out of range" }
+    }
+    let surf = photo_raster.Surface.new(w, h)
+    let index = Vec.filled<photo_color.Rgba8>(64, photo_color.Rgba8.clear())
+    let px = photo_color.Rgba8 { r: 0, g: 0, b: 0, a: 255 }
+    let pos: u64 = 14
+    let end = bytes.len() - 8
+    let run: u8 = 0
+    let total = w.to_u64() * h.to_u64()
+    for i in 0..total {
+        if run > 0 {
+            run -= 1
+        } else if pos < end {
+            let b1 = bytes[pos]
+            pos += 1
+            if b1 == 0xFEu8 && pos + 3 <= end {
+                px.r = bytes[pos]; px.g = bytes[pos + 1]; px.b = bytes[pos + 2]
+                pos += 3
+            } else if b1 == 0xFFu8 && pos + 4 <= end {
+                px.r = bytes[pos]; px.g = bytes[pos + 1]; px.b = bytes[pos + 2]; px.a = bytes[pos + 3]
+                pos += 4
+            } else if (b1 & 0xC0u8) == 0x00u8 {
+                px = index[b1.to_u64()]
+            } else if (b1 & 0xC0u8) == 0x40u8 {
+                let dr = ((b1 >> 4) & 3u8).to_i32() - 2
+                let dg = ((b1 >> 2) & 3u8).to_i32() - 2
+                let db = (b1 & 3u8).to_i32() - 2
+                px.r = ((px.r.to_i32() + dr) & 0xFF).to_u8()
+                px.g = ((px.g.to_i32() + dg) & 0xFF).to_u8()
+                px.b = ((px.b.to_i32() + db) & 0xFF).to_u8()
+            } else if (b1 & 0xC0u8) == 0x80u8 && pos < end {
+                let b2 = bytes[pos]
+                pos += 1
+                let vg = (b1 & 0x3Fu8).to_i32() - 32
+                let dr = vg - 8 + ((b2 >> 4) & 0x0Fu8).to_i32()
+                let db = vg - 8 + (b2 & 0x0Fu8).to_i32()
+                px.r = ((px.r.to_i32() + dr) & 0xFF).to_u8()
+                px.g = ((px.g.to_i32() + vg) & 0xFF).to_u8()
+                px.b = ((px.b.to_i32() + db) & 0xFF).to_u8()
+            } else if (b1 & 0xC0u8) == 0xC0u8 {
+                run = b1 & 0x3Fu8
+            }
+            index[qoi_hash(px.r, px.g, px.b, px.a)] = px
+        }
+        let off = i * 4
+        surf.data[off] = px.r
+        surf.data[off + 1] = px.g
+        surf.data[off + 2] = px.b
+        surf.data[off + 3] = px.a
+    }
+    surf
+}
+
+// --- Pure Blood TGA (32-bit uncompressed BGRA) codec ---
+
+pub fn encode_tga(s: photo_raster.Surface) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(18 + s.data.len())
+    out.push_byte(0); out.push_byte(0); out.push_byte(2)
+    for _ in 0..9 { out.push_byte(0) }
+    out.push_u16_le(s.width.to_u16())
+    out.push_u16_le(s.height.to_u16())
+    out.push_byte(32)
+    out.push_byte(0x28u8) // top-left origin, 8-bit alpha
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let p = s.get(x, y)
+            out.push_byte(p.b); out.push_byte(p.g); out.push_byte(p.r); out.push_byte(p.a)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_tga(bytes: [u8]) -> photo_raster.Surface fails { Error } {
+    if bytes.len() < 18 { fail Error { message: "Truncated TGA file" } }
+    let id_len = bytes[0].to_u64()
+    let img_type = bytes[2]
+    if img_type != 2 { fail Error { message: "Only uncompressed true-color TGA (type 2) is supported" } }
+    let w = (bytes[12].to_u32()) | (bytes[13].to_u32() << 8)
+    let h = (bytes[14].to_u32()) | (bytes[15].to_u32() << 8)
+    let bpp = bytes[16]
+    let desc = bytes[17]
+    let top_origin = (desc & 0x20u8) != 0
+    if bpp != 24 && bpp != 32 { fail Error { message: "TGA must be 24 or 32 bpp" } }
+    let step: u64 = (bpp / 8).to_u64()
+    let start = 18 + id_len
+    if start + w.to_u64() * h.to_u64() * step > bytes.len() { fail Error { message: "TGA pixel data truncated" } }
+    let surf = photo_raster.Surface.new(w, h)
+    let pos = start
+    for row in 0..h {
+        let dy = if top_origin { row } else { h - 1 - row }
+        for x in 0..w {
+            let b = bytes[pos]
+            let g = bytes[pos + 1]
+            let r = bytes[pos + 2]
+            let a: u8 = if step == 4 { bytes[pos + 3] } else { 255 }
+            surf.set(x, dy, photo_color.Rgba8 { r, g, b, a })
+            pos += step
+        }
+    }
+    surf
+}
+
+// --- Pure Blood PPM (P6 binary RGB) codec ---
+
+pub fn encode_ppm(s: photo_raster.Surface) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(32 + s.width.to_u64() * s.height.to_u64() * 3)
+    out.push_str("P6\n${s.width} ${s.height}\n255\n")
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let p = s.get(x, y)
+            out.push_byte(p.r); out.push_byte(p.g); out.push_byte(p.b)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn ppm_next_token(bytes: [u8], mut pos: u64) -> str {
+    while pos < bytes.len() {
+        let c = bytes[pos]
+        if c == '#' {
+            while pos < bytes.len() && bytes[pos] != '\n' { pos += 1 }
+        } else if c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+            pos += 1
+        } else { break }
+    }
+    let s = std.bytes.Bytes.new()
+    while pos < bytes.len() {
+        let c = bytes[pos]
+        if c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '#' { break }
+        s.push_byte(c)
+        pos += 1
+    }
+    s.to_str() ?? ""
+}
+
+pub fn decode_ppm(bytes: [u8]) -> photo_raster.Surface fails { Error } {
+    if bytes.len() < 11 || bytes[0] != 'P' || bytes[1] != '6' {
+        fail Error { message: "Only binary P6 PPM is supported" }
+    }
+    let pos: u64 = 2
+    let w_str = ppm_next_token(bytes, mut pos)
+    let h_str = ppm_next_token(bytes, mut pos)
+    let max_str = ppm_next_token(bytes, mut pos)
+    let w = (std.num.parse_u64(w_str) catch { std.Malformed { .. } | std.Overflow { .. } => fail Error { message: "Invalid PPM width" } }).to_u32()
+    let h = (std.num.parse_u64(h_str) catch { std.Malformed { .. } | std.Overflow { .. } => fail Error { message: "Invalid PPM height" } }).to_u32()
+    if max_str != "255" { fail Error { message: "PPM maxval must be 255" } }
+    if pos < bytes.len() { pos += 1 }
+    let need = w.to_u64() * h.to_u64() * 3
+    if pos + need > bytes.len() { fail Error { message: "Truncated PPM pixel data" } }
+    let surf = photo_raster.Surface.new(w, h)
+    for y in 0..h {
+        for x in 0..w {
+            surf.set(x, y, photo_color.Rgba8 { r: bytes[pos], g: bytes[pos + 1], b: bytes[pos + 2], a: 255 })
+            pos += 3
+        }
+    }
+    surf
+}
+
+// --- Unified encode / decode surface ---
+
+pub fn decode_surface(bytes: [u8], hint: Option<Format>) -> photo_raster.Surface fails { Error } {
+    let fmt = hint ?? sniff_format(bytes) ?? .Png
+    match fmt {
+        .Qoi => decode_qoi(bytes)?
+        .Tga => decode_tga(bytes)?
+        .Ppm => decode_ppm(bytes)?
+        .Svg => {
+            let rendered = svg.render(bytes, 512, 512) catch { _ => fail Error { message: "Failed to rasterize SVG" } }
+            let .Some(s) = photo_raster.Surface.from_rgba(rendered.width.to_u32(), rendered.height.to_u32(), rendered.pixels) else {
+                fail Error { message: "SVG raster size mismatch" }
+            }
+            s
+        }
+        _ => {
+            let img = image.decode(bytes, image.Caps.default()) catch { _ => fail Error { message: "Failed to decode raster image" } }
+            let .Some(s) = photo_raster.Surface.from_rgba(img.w, img.h, img.pixels) else {
+                fail Error { message: "Decoded image size mismatch" }
+            }
+            s
+        }
+    }
+}
+
+pub fn encode_surface(s: photo_raster.Surface, fmt: Format, quality: u32) -> Vec<u8> fails { Error } {
+    match fmt {
+        .Png => {
+            let img = image.Image { w: s.width, h: s.height, pixels: s.data.clone() }
+            image.png_encode(img) catch { _ => fail Error { message: "PNG encode failed" } }
+        }
+        .Jpeg => {
+            let img = image.Image { w: s.width, h: s.height, pixels: s.data.clone() }
+            let flat = image.flatten_rgba(img, 0xFFFFFFFFu32) catch { _ => fail Error { message: "JPEG flatten failed" } }
+            let q = std.num.clamp(quality, 1u32, 100u32)
+            image.jpeg_encode(flat, q) catch { _ => fail Error { message: "JPEG encode failed" } }
+        }
+        .Bmp => {
+            let img = image.Image { w: s.width, h: s.height, pixels: s.data.clone() }
+            image.bmp_encode(img) catch { _ => fail Error { message: "BMP encode failed" } }
+        }
+        .Gif => {
+            let img = image.Image { w: s.width, h: s.height, pixels: s.data.clone() }
+            image.gif_encode(img) catch { _ => fail Error { message: "GIF encode failed" } }
+        }
+        .Qoi => encode_qoi(s)
+        .Tga => encode_tga(s)
+        .Ppm => encode_ppm(s)
+        _ => fail Error { message: "Unsupported flat export format: ${fmt.ext()}" }
+    }
+}
+
+/// Open any supported file (flat image, `.bphoto`, `.ora`, or `.psd`) into a layered `Document`.
+pub fn open_document(path: str) -> photo_doc.Document needs { std.sys.Fs } fails { Error } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail Error { message: "Cannot read '$path': ${e.kind}" } }
+    let hint = format_from_path(path)
+    let fmt = sniff_format(bytes.view_of()) ?? hint ?? .Png
+    let name = base_name(path)
+    match fmt {
+        .Bphoto => decode_bphoto(bytes.view_of())?
+        .Ora => decode_ora(bytes.view_of(), name)?
+        .Psd => decode_psd(bytes.view_of(), name)?
+        _ => {
+            let surf = decode_surface(bytes.view_of(), .Some(fmt))?
+            photo_doc.Document.from_surface(name, move surf)
+        }
+    }
+}
+
+/// Save or export a `Document` to `path` (detecting format from extension or `options.format`).
+pub fn save_document(doc: photo_doc.Document, path: str, options: ExportOptions) needs { std.sys.Fs } fails { Error } {
+    let fmt = options.format ?? format_from_path(path) ?? .Png
+    let out: Vec<u8> = match fmt {
+        .Bphoto => encode_bphoto(doc)?
+        .Ora => encode_ora(doc)?
+        .Psd => encode_psd(doc)
+        _ => {
+            let merged = photo_compose.composite_document(doc)
+            encode_surface(merged, fmt, options.quality)?
+        }
+    }
+    std.sys.Fs.write(path, out) catch { e => fail Error { message: "Cannot write '$path': ${e.kind}" } }
+}
+
+priv fn base_name(path: str) -> str {
+    let slash: u64 = 0
+    let found = false
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { slash = i; found = true }
+    }
+    if found && slash + 1 < path.len() { path[slash + 1..path.len()].clone() } else { path.clone() }
+}

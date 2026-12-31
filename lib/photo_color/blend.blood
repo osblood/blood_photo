@@ -1,0 +1,429 @@
+/// All 34 PhotoCraft blend modes (28 Photoshop + 6 Paint.NET) and Porter-Duff alpha compositing.
+/// Formulas follow ISO 32000-2 / W3C Compositing with Photoshop variants where they differ.
+namespace photo_color
+
+@derive(Copy, Eq, std.Json)
+pub enum BlendMode {
+    PassThrough
+    Normal
+    Dissolve
+    Darken
+    Multiply
+    ColorBurn
+    LinearBurn
+    DarkerColor
+    Lighten
+    Screen
+    ColorDodge
+    LinearDodge
+    LighterColor
+    Overlay
+    SoftLight
+    HardLight
+    VividLight
+    LinearLight
+    PinLight
+    HardMix
+    Difference
+    Exclusion
+    Subtract
+    Divide
+    Hue
+    Saturation
+    Color
+    Luminosity
+    Reflect
+    Glow
+    Negation
+    Xor
+    PaintNetColorBurn
+    PaintNetColorDodge
+}
+
+/// Stable lowercase key matching PhotoCraft's Layers panel & command API.
+pub fn BlendMode.key(m: BlendMode) -> str {
+    match m {
+        .PassThrough => "passthrough"
+        .Normal => "normal"
+        .Dissolve => "dissolve"
+        .Darken => "darken"
+        .Multiply => "multiply"
+        .ColorBurn => "colorburn"
+        .LinearBurn => "linearburn"
+        .DarkerColor => "darkercolor"
+        .Lighten => "lighten"
+        .Screen => "screen"
+        .ColorDodge => "colordodge"
+        .LinearDodge => "lineardodgeadd"
+        .LighterColor => "lightercolor"
+        .Overlay => "overlay"
+        .SoftLight => "softlight"
+        .HardLight => "hardlight"
+        .VividLight => "vividlight"
+        .LinearLight => "linearlight"
+        .PinLight => "pinlight"
+        .HardMix => "hardmix"
+        .Difference => "difference"
+        .Exclusion => "exclusion"
+        .Subtract => "subtract"
+        .Divide => "divide"
+        .Hue => "hue"
+        .Saturation => "saturation"
+        .Color => "color"
+        .Luminosity => "luminosity"
+        .Reflect => "reflect"
+        .Glow => "glow"
+        .Negation => "negation"
+        .Xor => "xor"
+        .PaintNetColorBurn => "colorburnpaint.net"
+        .PaintNetColorDodge => "colordodgepaint.net"
+    }
+}
+
+/// Human-readable label matching Photoshop / PhotoCraft menus.
+pub fn BlendMode.label(m: BlendMode) -> str {
+    match m {
+        .PassThrough => "Pass Through"
+        .Normal => "Normal"
+        .Dissolve => "Dissolve"
+        .Darken => "Darken"
+        .Multiply => "Multiply"
+        .ColorBurn => "Color Burn"
+        .LinearBurn => "Linear Burn"
+        .DarkerColor => "Darker Color"
+        .Lighten => "Lighten"
+        .Screen => "Screen"
+        .ColorDodge => "Color Dodge"
+        .LinearDodge => "Linear Dodge (Add)"
+        .LighterColor => "Lighter Color"
+        .Overlay => "Overlay"
+        .SoftLight => "Soft Light"
+        .HardLight => "Hard Light"
+        .VividLight => "Vivid Light"
+        .LinearLight => "Linear Light"
+        .PinLight => "Pin Light"
+        .HardMix => "Hard Mix"
+        .Difference => "Difference"
+        .Exclusion => "Exclusion"
+        .Subtract => "Subtract"
+        .Divide => "Divide"
+        .Hue => "Hue"
+        .Saturation => "Saturation"
+        .Color => "Color"
+        .Luminosity => "Luminosity"
+        .Reflect => "Reflect"
+        .Glow => "Glow"
+        .Negation => "Negation"
+        .Xor => "XOR"
+        .PaintNetColorBurn => "Color Burn (Paint.NET)"
+        .PaintNetColorDodge => "Color Dodge (Paint.NET)"
+    }
+}
+
+/// 4-byte Photoshop PSD blend key (`8BIM` layer record).
+pub fn BlendMode.psd_key(m: BlendMode) -> str {
+    match m {
+        .PassThrough => "pass"
+        .Normal => "norm"
+        .Dissolve => "diss"
+        .Darken => "dark"
+        .Multiply => "mul "
+        .ColorBurn => "idiv"
+        .LinearBurn => "lbrn"
+        .DarkerColor => "dkCl"
+        .Lighten => "lite"
+        .Screen => "scrn"
+        .ColorDodge => "div "
+        .LinearDodge => "lddg"
+        .LighterColor => "lgCl"
+        .Overlay => "over"
+        .SoftLight => "sLit"
+        .HardLight => "hLit"
+        .VividLight => "vLit"
+        .LinearLight => "lLit"
+        .PinLight => "pLit"
+        .HardMix => "hMix"
+        .Difference => "diff"
+        .Exclusion => "smud"
+        .Subtract => "fsub"
+        .Divide => "fdiv"
+        .Hue => "hue "
+        .Saturation => "sat "
+        .Color => "colr"
+        .Luminosity => "lum "
+        _ => "norm"
+    }
+}
+
+/// Parse a 4-byte PSD blend key.
+pub fn parse_psd_blend(key: str) -> BlendMode {
+    match key {
+        "pass" => .PassThrough
+        "norm" => .Normal
+        "diss" => .Dissolve
+        "dark" => .Darken
+        "mul " => .Multiply
+        "idiv" => .ColorBurn
+        "lbrn" => .LinearBurn
+        "dkCl" => .DarkerColor
+        "lite" => .Lighten
+        "scrn" => .Screen
+        "div " => .ColorDodge
+        "lddg" => .LinearDodge
+        "lgCl" => .LighterColor
+        "over" => .Overlay
+        "sLit" => .SoftLight
+        "hLit" => .HardLight
+        "vLit" => .VividLight
+        "lLit" => .LinearLight
+        "pLit" => .PinLight
+        "hMix" => .HardMix
+        "diff" => .Difference
+        "smud" => .Exclusion
+        "fsub" => .Subtract
+        "fdiv" => .Divide
+        "hue " => .Hue
+        "sat " => .Saturation
+        "colr" => .Color
+        "lum " => .Luminosity
+        _ => .Normal
+    }
+}
+
+/// Parse a blend mode name (case- and punctuation-insensitive, supporting labels, keys, SVG/ORA names).
+pub fn parse_blend(name: str) -> Option<BlendMode> {
+    let low = std.text.ascii_lower_str(name.trim())
+    let clean = std.text.replace(
+        std.text.replace(
+            std.text.replace(
+                std.text.replace(std.text.replace(low, " ", ""), "_", ""),
+                "-", "",
+            ),
+            "(", "",
+        ),
+        ")", "",
+    )
+    match clean {
+        "passthrough" => .Some(.PassThrough)
+        "normal" | "svg:srcover" | "srcover" => .Some(.Normal)
+        "dissolve" => .Some(.Dissolve)
+        "darken" | "svg:darken" => .Some(.Darken)
+        "multiply" | "svg:multiply" => .Some(.Multiply)
+        "colorburn" | "svg:colorburn" => .Some(.ColorBurn)
+        "linearburn" => .Some(.LinearBurn)
+        "darkercolor" => .Some(.DarkerColor)
+        "lighten" | "svg:lighten" => .Some(.Lighten)
+        "screen" | "svg:screen" => .Some(.Screen)
+        "colordodge" | "svg:colordodge" => .Some(.ColorDodge)
+        "lineardodge" | "lineardodgeadd" | "add" | "svg:plus" => .Some(.LinearDodge)
+        "lightercolor" => .Some(.LighterColor)
+        "overlay" | "svg:overlay" => .Some(.Overlay)
+        "softlight" | "svg:softlight" => .Some(.SoftLight)
+        "hardlight" | "svg:hardlight" => .Some(.HardLight)
+        "vividlight" => .Some(.VividLight)
+        "linearlight" => .Some(.LinearLight)
+        "pinlight" => .Some(.PinLight)
+        "hardmix" => .Some(.HardMix)
+        "difference" | "svg:difference" => .Some(.Difference)
+        "exclusion" | "svg:exclusion" => .Some(.Exclusion)
+        "subtract" => .Some(.Subtract)
+        "divide" => .Some(.Divide)
+        "hue" | "svg:hue" => .Some(.Hue)
+        "saturation" | "svg:saturation" => .Some(.Saturation)
+        "color" | "svg:color" => .Some(.Color)
+        "luminosity" | "svg:luminosity" => .Some(.Luminosity)
+        "reflect" => .Some(.Reflect)
+        "glow" => .Some(.Glow)
+        "negation" => .Some(.Negation)
+        "xor" => .Some(.Xor)
+        "paintnetcolorburn" | "colorburnpaint.net" => .Some(.PaintNetColorBurn)
+        "paintnetcolordodge" | "colordodgepaint.net" => .Some(.PaintNetColorDodge)
+        _ => .None
+    }
+}
+
+/// Ordered list of all editable layer blend modes.
+pub fn all_layer_blend_modes() -> Vec<BlendMode> {
+    [
+        .Normal, .Dissolve, .Darken, .Multiply, .ColorBurn, .LinearBurn, .DarkerColor,
+        .Lighten, .Screen, .ColorDodge, .LinearDodge, .LighterColor,
+        .Overlay, .SoftLight, .HardLight, .VividLight, .LinearLight, .PinLight, .HardMix,
+        .Difference, .Exclusion, .Subtract, .Divide,
+        .Hue, .Saturation, .Color, .Luminosity,
+        .Reflect, .Glow, .Negation, .Xor, .PaintNetColorBurn, .PaintNetColorDodge,
+    ]
+}
+
+// --- Per-channel separable blend formulas (b = backdrop, s = source) ---
+
+priv fn color_burn_ch(b: f32, s: f32) -> f32 {
+    if b >= 1.0 { return 1.0 }
+    if s <= 0.0 { return 0.0 }
+    1.0 - std.f32.min(1.0, (1.0 - b) / s)
+}
+
+priv fn color_dodge_ch(b: f32, s: f32) -> f32 {
+    if b <= 0.0 { return 0.0 }
+    if s >= 1.0 { return 1.0 }
+    std.f32.min(1.0, b / (1.0 - s))
+}
+
+priv fn hard_light_ch(b: f32, s: f32) -> f32 {
+    if s <= 0.5 { 2.0 * b * s } else { 1.0 - 2.0 * (1.0 - b) * (1.0 - s) }
+}
+
+priv fn soft_light_ch(b: f32, s: f32) -> f32 {
+    if s <= 0.5 {
+        b - (1.0 - 2.0 * s) * b * (1.0 - b)
+    } else {
+        let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() }
+        b + (2.0 * s - 1.0) * (d - b)
+    }
+}
+
+priv fn vivid_light_ch(b: f32, s: f32) -> f32 {
+    if s <= 0.5 { color_burn_ch(b, 2.0 * s) } else { color_dodge_ch(b, 2.0 * s - 1.0) }
+}
+
+priv fn pin_light_ch(b: f32, s: f32) -> f32 {
+    if s <= 0.5 { std.f32.min(b, 2.0 * s) } else { std.f32.max(b, 2.0 * s - 1.0) }
+}
+
+priv fn reflect_ch(b: f32, s: f32) -> f32 {
+    if s >= 1.0 { 1.0 } else { std.f32.min(1.0, (b * b) / (1.0 - s)) }
+}
+
+priv fn blend_channel(mode: BlendMode, b: f32, s: f32) -> f32 {
+    match mode {
+        .Normal | .PassThrough | .Dissolve => s
+        .Darken => std.f32.min(b, s)
+        .Multiply => b * s
+        .ColorBurn => color_burn_ch(b, s)
+        .LinearBurn => clamp01(b + s - 1.0)
+        .Lighten => std.f32.max(b, s)
+        .Screen => b + s - b * s
+        .ColorDodge => color_dodge_ch(b, s)
+        .LinearDodge => clamp01(b + s)
+        .Overlay => hard_light_ch(s, b)
+        .SoftLight => soft_light_ch(b, s)
+        .HardLight => hard_light_ch(b, s)
+        .VividLight => vivid_light_ch(b, s)
+        .LinearLight => clamp01(b + 2.0 * s - 1.0)
+        .PinLight => pin_light_ch(b, s)
+        .HardMix => if b + s >= 1.0 { 1.0 } else { 0.0 }
+        .Difference => (b - s).abs()
+        .Exclusion => b + s - 2.0 * b * s
+        .Subtract => clamp01(b - s)
+        .Divide => if s <= 0.000001 { 1.0 } else { clamp01(b / s) }
+        .Reflect => reflect_ch(b, s)
+        .Glow => reflect_ch(s, b)
+        .Negation => 1.0 - (1.0 - b - s).abs()
+        .Xor => ((f32_to_u8(b) ^ f32_to_u8(s)).to_f32()) / 255.0
+        .PaintNetColorBurn => if s <= 0.0 { 0.0 } else { clamp01(1.0 - (1.0 - b) / s) }
+        .PaintNetColorDodge => if s >= 1.0 { 1.0 } else { clamp01(b / (1.0 - s)) }
+        _ => s
+    }
+}
+
+// --- Non-separable HSL component blend helpers (ISO 32000-2) ---
+
+priv fn clip_color(r_in: f32, g_in: f32, b_in: f32) -> (f32, f32, f32) {
+    let l = luma_601(r_in, g_in, b_in)
+    let n = std.f32.min(r_in, std.f32.min(g_in, b_in))
+    let x = std.f32.max(r_in, std.f32.max(g_in, b_in))
+    let (r, g, b) = (r_in, g_in, b_in)
+    if n < 0.0 && l > n {
+        let k = l / (l - n)
+        r = l + (r - l) * k
+        g = l + (g - l) * k
+        b = l + (b - l) * k
+    }
+    if x > 1.0 && x > l {
+        let k = (1.0 - l) / (x - l)
+        r = l + (r - l) * k
+        g = l + (g - l) * k
+        b = l + (b - l) * k
+    }
+    (clamp01(r), clamp01(g), clamp01(b))
+}
+
+priv fn set_lum(r: f32, g: f32, b: f32, l: f32) -> (f32, f32, f32) {
+    let d = l - luma_601(r, g, b)
+    clip_color(r + d, g + d, b + d)
+}
+
+priv fn sat_of(r: f32, g: f32, b: f32) -> f32 {
+    std.f32.max(r, std.f32.max(g, b)) - std.f32.min(r, std.f32.min(g, b))
+}
+
+priv fn set_sat(r: f32, g: f32, b: f32, s: f32) -> (f32, f32, f32) {
+    let mn = std.f32.min(r, std.f32.min(g, b))
+    let mx = std.f32.max(r, std.f32.max(g, b))
+    let d = mx - mn
+    if d <= 0.000001 { return (0.0, 0.0, 0.0) }
+    let k = s / d
+    ((r - mn) * k, (g - mn) * k, (b - mn) * k)
+}
+
+/// Evaluate the RGB blend function `B(backdrop, source)` in 0..=1.
+pub fn blend_rgb(mode: BlendMode, br: f32, bg: f32, bb: f32, sr: f32, sg: f32, sb: f32) -> (f32, f32, f32) {
+    match mode {
+        .DarkerColor => if luma_601(sr, sg, sb) < luma_601(br, bg, bb) { (sr, sg, sb) } else { (br, bg, bb) }
+        .LighterColor => if luma_601(sr, sg, sb) > luma_601(br, bg, bb) { (sr, sg, sb) } else { (br, bg, bb) }
+        .Hue => {
+            let (tr, tg, tb) = set_sat(sr, sg, sb, sat_of(br, bg, bb))
+            set_lum(tr, tg, tb, luma_601(br, bg, bb))
+        }
+        .Saturation => {
+            let (tr, tg, tb) = set_sat(br, bg, bb, sat_of(sr, sg, sb))
+            set_lum(tr, tg, tb, luma_601(br, bg, bb))
+        }
+        .Color => set_lum(sr, sg, sb, luma_601(br, bg, bb))
+        .Luminosity => set_lum(br, bg, bb, luma_601(sr, sg, sb))
+        _ => (blend_channel(mode, br, sr), blend_channel(mode, bg, sg), blend_channel(mode, bb, sb))
+    }
+}
+
+/// Deterministic spatial hash for Dissolve blend mode.
+priv fn dissolve_hash(x: u32, y: u32) -> f32 {
+    let h = (x.to_u64() * 374761393u64) ^ (y.to_u64() * 668265263u64)
+    let m = ((h ^ (h >> 13)) * 1274126177u64)
+    let v = (m ^ (m >> 16)) & 0xFFFFu64
+    v.to_f32() / 65535.0
+}
+
+/// Composite straight-alpha `src` over straight-alpha `dst` using `mode`, layer `opacity` (0..1),
+/// and optional pixel coordinates `(x, y)` (used by Dissolve).
+pub fn composite_pixel(dst: Rgba8, src: Rgba8, mode: BlendMode, opacity: f32, x: u32, y: u32) -> Rgba8 {
+    let eff_a = u8_to_f32(src.a) * clamp01(opacity)
+    if eff_a <= 0.0001 { return dst }
+    if mode is .Dissolve {
+        if dissolve_hash(x, y) >= eff_a { return dst }
+        return Rgba8 { r: src.r, g: src.g, b: src.b, a: 255 }
+    }
+    let da = u8_to_f32(dst.a)
+    let sr = u8_to_f32(src.r)
+    let sg = u8_to_f32(src.g)
+    let sb = u8_to_f32(src.b)
+    if da <= 0.0001 {
+        return Rgba8 { r: src.r, g: src.g, b: src.b, a: f32_to_u8(eff_a) }
+    }
+    let dr = u8_to_f32(dst.r)
+    let dg = u8_to_f32(dst.g)
+    let db = u8_to_f32(dst.b)
+    let (cr, cg, cb) = blend_rgb(mode, dr, dg, db, sr, sg, sb)
+    // W3C Porter-Duff source-over with blend function:
+    // Cs' = (1 - da)*Cs + da*B(Cb, Cs)
+    // Co  = (sa * Cs' + da * (1 - sa) * Cb) / ao
+    let out_a = eff_a + da * (1.0 - eff_a)
+    if out_a <= 0.0001 { return Rgba8.clear() }
+    let inv_oa = 1.0 / out_a
+    let mr = (1.0 - da) * sr + da * cr
+    let mg = (1.0 - da) * sg + da * cg
+    let mb = (1.0 - da) * sb + da * cb
+    let da_rem = da * (1.0 - eff_a)
+    let or = (eff_a * mr + da_rem * dr) * inv_oa
+    let og = (eff_a * mg + da_rem * dg) * inv_oa
+    let ob = (eff_a * mb + da_rem * db) * inv_oa
+    Rgba8 { r: f32_to_u8(or), g: f32_to_u8(og), b: f32_to_u8(ob), a: f32_to_u8(out_a) }
+}

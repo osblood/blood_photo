@@ -1,0 +1,144 @@
+/// Full non-destructive recursive layer-stack compositor.
+/// Handles Pixel, Group (PassThrough & Isolated), Adjustment, Fill, Shape, and Text layers,
+/// plus layer masks, clipping masks, opacity & fill opacity, layer styles, and all 34 blend modes.
+namespace photo_compose
+
+/// Apply a layer's pixel mask onto its rendered RGBA8 surface.
+priv fn apply_mask_to_surface(mut surf: photo_raster.Surface, mask: photo_doc.LayerMask) {
+    if !mask.enabled { return }
+    for y in 0..surf.height {
+        for x in 0..surf.width {
+            let p = surf.get(x, y)
+            if p.a == 0 { continue }
+            let ma = mask.sample(x, y)
+            if ma < 255 {
+                let na = ((p.a.to_u32() * ma.to_u32()) / 255u32).to_u8()
+                surf.set(x, y, photo_color.Rgba8 { r: p.r, g: p.g, b: p.b, a: na })
+            }
+        }
+    }
+}
+
+/// Apply clipping mask: clip `surf` alpha by `base` alpha.
+priv fn clip_to_base_alpha(mut surf: photo_raster.Surface, base: photo_raster.Surface) {
+    for y in 0..surf.height {
+        for x in 0..surf.width {
+            let p = surf.get(x, y)
+            if p.a == 0 { continue }
+            let ba = base.get(x, y).a
+            if ba < 255 {
+                let na = ((p.a.to_u32() * ba.to_u32()) / 255u32).to_u8()
+                surf.set(x, y, photo_color.Rgba8 { r: p.r, g: p.g, b: p.b, a: na })
+            }
+        }
+    }
+}
+
+/// Render a single non-group, non-adjustment layer into a document-sized RGBA8 surface.
+priv fn rasterize_leaf_layer(width: u32, height: u32, layer: photo_doc.Layer) -> photo_raster.Surface {
+    let base = match layer.kind {
+        .Pixel { surface } => {
+            if surface.width == width && surface.height == height && layer.offset_x == 0 && layer.offset_y == 0 {
+                surface.clone()
+            } else {
+                let s = photo_raster.Surface.new(width, height)
+                s.blit(surface, layer.offset_x, layer.offset_y, .Normal, 1.0)
+                s
+            }
+        }
+        .Fill { content } => render_fill(width, height, content)
+        .Shape { shape } => {
+            let s = render_shape(width, height, shape)
+            if layer.offset_x == 0 && layer.offset_y == 0 { s } else {
+                let shifted = photo_raster.Surface.new(width, height)
+                shifted.blit(s, layer.offset_x, layer.offset_y, .Normal, 1.0)
+                shifted
+            }
+        }
+        .Text { data } => {
+            let s = render_text_layer(width, height, data)
+            if layer.offset_x == 0 && layer.offset_y == 0 { s } else {
+                let shifted = photo_raster.Surface.new(width, height)
+                shifted.blit(s, layer.offset_x, layer.offset_y, .Normal, 1.0)
+                shifted
+            }
+        }
+        _ => photo_raster.Surface.new(width, height)
+    }
+    if layer.mask is .Some(m) {
+        apply_mask_to_surface(mut base, m)
+    }
+    apply_layer_styles(base, layer.styles, layer.fill_opacity)
+}
+
+/// Recursively composite a slice of sibling layers onto `dst`.
+pub fn composite_layers(mut dst: photo_raster.Surface, layers: [photo_doc.Layer]) {
+    let w = dst.width
+    let h = dst.height
+    let last_base: Option<photo_raster.Surface> = .None
+    for layer in layers {
+        if !layer.visible || layer.opacity <= 0.0001 { continue }
+        match layer.kind {
+            .Adjustment { adjustment } => {
+                if layer.clipping_mask && last_base is .Some(base) {
+                    let temp = dst.clone()
+                    apply_adjustment_to_surface(mut temp, adjustment, layer.mask, .None, layer.blend_mode, layer.opacity)
+                    for y in 0..h {
+                        for x in 0..w {
+                            let ba = base.get(x, y).a
+                            if ba > 0 {
+                                let t = photo_color.u8_to_f32(ba)
+                                dst.set(x, y, photo_color.lerp_rgba8(dst.get(x, y), temp.get(x, y), t))
+                            }
+                        }
+                    }
+                } else {
+                    apply_adjustment_to_surface(mut dst, adjustment, layer.mask, .None, layer.blend_mode, layer.opacity)
+                }
+            }
+            .Group => {
+                if layer.blend_mode is .PassThrough && layer.opacity >= 0.999 && layer.mask.is_none() && !layer.styles.has_any_active() {
+                    composite_layers(mut dst, layer.children.view_of())
+                } else {
+                    let isolated = photo_raster.Surface.new(w, h)
+                    composite_layers(mut isolated, layer.children.view_of())
+                    if layer.mask is .Some(m) { apply_mask_to_surface(mut isolated, m) }
+                    let styled = apply_layer_styles(isolated, layer.styles, layer.fill_opacity)
+                    let eff_mode: photo_color.BlendMode = if layer.blend_mode is .PassThrough { .Normal } else { layer.blend_mode }
+                    dst.blit(styled, 0, 0, eff_mode, layer.opacity)
+                    if !layer.clipping_mask { last_base = .Some(styled) }
+                }
+            }
+            _ => {
+                let rendered = rasterize_leaf_layer(w, h, layer)
+                if layer.clipping_mask && last_base is .Some(base) {
+                    clip_to_base_alpha(mut rendered, base)
+                } else {
+                    last_base = .Some(rendered.clone())
+                }
+                dst.blit(rendered, 0, 0, layer.blend_mode, layer.opacity)
+            }
+        }
+    }
+}
+
+/// Composite an entire `Document` into a fresh RGBA8 `Surface`.
+pub fn composite_document(doc: photo_doc.Document) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(doc.width, doc.height)
+    composite_layers(mut out, doc.layers.view_of())
+    out
+}
+
+/// Composite a document over a checkerboard backdrop (for canvas preview).
+pub fn composite_for_preview(doc: photo_doc.Document, checker_size: u32) -> photo_raster.Surface {
+    let bg = photo_raster.Surface.checkerboard(
+        doc.width,
+        doc.height,
+        checker_size,
+        photo_color.Rgba8.rgb(210, 210, 210),
+        photo_color.Rgba8.rgb(168, 168, 168),
+    )
+    let merged = composite_document(doc)
+    bg.blit(merged, 0, 0, .Normal, 1.0)
+    bg
+}
