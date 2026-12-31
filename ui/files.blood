@@ -1,0 +1,198 @@
+/// Open, save and export: one browser on PoraUI's list, breadcrumbs and search, and the question about unsaved work.
+namespace hphoto_ui
+
+const PLACES: [str; 5] = ["Home", "Desktop", "Documents", "Downloads", "Pictures"]
+
+priv fn place_icon(name: str) -> poraui.theme.IconName {
+    match name { "Home" => .House, "Desktop" => .Monitor, "Documents" => .FileText, "Downloads" => .Download, _ => .Images }
+}
+
+priv fn place_dir(home: str, name: str) -> str { if name == "Home" { home.clone() } else { "$home/$name" } }
+
+/// The last part of a path.
+pub fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Folder entries as rows of the list. A row keeps the number of its entry.
+pub fn file_rows(entries: [DirItem]) -> poraui.Collection {
+    let rows: Vec<poraui.Item> = []
+    for e in entries {
+        rows.push(poraui.Item {
+            key: e.full_path.clone()
+            label: e.name.clone()
+            hint: if e.is_dir { "" } else { e.format_tag.clone() }
+            icon: .Some(if e.is_dir { .Folder } else { .Image })
+        })
+    }
+    let c = poraui.Collection.new(move rows, .Single)
+    c.behavior = .Replace
+    c
+}
+
+/// The folders above and with this one, each with its own path.
+priv fn crumbs(dir: str) -> (Vec<poraui.Item>, Vec<str>) {
+    let items: Vec<poraui.Item> = []
+    let paths: Vec<str> = []
+    if dir.starts_with("/") {
+        items.push(poraui.Item { key: "/", label: "/" })
+        paths.push("/")
+    }
+    let so_far = ""
+    for part in dir.split("/") {
+        if part.is_empty() { continue }
+        so_far = if so_far.is_empty() && !dir.starts_with("/") { part.clone() } else { "$so_far/$part" }
+        items.push(poraui.Item { key: so_far.clone(), label: part.clone() })
+        paths.push(so_far.clone())
+    }
+    // Only the last four, so the line fits.
+    while items.len() > 4 {
+        let _ = items.remove(0) ?? poraui.Item { key: "", label: "" }
+        let _ = paths.remove(0) ?? ""
+    }
+    (move items, move paths)
+}
+
+/// Where the crumb with this number leads.
+pub fn crumb_path(dir: str, i: u64) -> str {
+    let (_, paths) = crumbs(dir)
+    if i < paths.len() { paths[i].clone() } else { dir.clone() }
+}
+
+/// Places at the left, the folder at the right.
+priv fn draw_browser(s: Model, mut v: ui.View<Msg>, rows: u64) {
+    let t = s.theme
+    v.row("browser", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+        v.col("places", ui.Box { w: .Fixed(150.0), gap: 1.0 }) { mut v =>
+            poraui.text(mut v, "h1", "Places", t, poraui.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
+            if !s.home.is_empty() {
+                for name in PLACES {
+                    let dir = place_dir(s.home, name)
+                    place_line(s, mut v, "place_$name", place_icon(name), name, s.current_dir == dir, .BrowseDir(dir))
+                }
+            }
+            if !s.recent_files.is_empty() && s.modal == .OpenFile {
+                v.spacer("s", .Hug, .Fixed(8.0))
+                poraui.text(mut v, "h2", "Recent", t, poraui.Text { size: 11.0, muted: true, face: ui.FACE_SEMIBOLD })
+                for i in 0..std.num.min(5u64, s.recent_files.len()) {
+                    place_line(s, mut v, "recent_$i", .Clock, file_name(s.recent_files[i]), false, .RequestOpenFile(s.recent_files[i].clone()))
+                }
+            }
+        }
+        v.col("folder", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            v.row("where", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 6.0, align: .Center }) { mut v =>
+                poraui.button(mut v, "dir_up", "Up one folder", t, icon_btn(.Ghost, .ArrowUp), .BrowseParentDir)
+                let (items, _) = crumbs(s.current_dir)
+                poraui.breadcrumbs(mut v, "crumbs", items.view_of(), t) { i => .BrowseCrumb(i) }
+                v.spacer("s", .Fill, .Hug)
+                v.row("find", ui.Box { w: .Fixed(150.0) }) { mut v =>
+                    poraui.search_field(mut v, "q", "Search", s.file_query, t, poraui.Input { size: .Sm }) { move q => .FileQuery(move q) }
+                }
+            }
+            let line = v.style(ui.Style { border: .Some(poraui.ink(t.border)), border_w: 1.0, radius: 8.0, clip_children: true })
+            v.col("frame", ui.Box { w: .Fill, h: .Fixed(rows.to_f32() * 30.0 + 10.0), pad: ui.Insets.all(5.0), style: line }) { mut v =>
+                if s.dir_entries.is_empty() {
+                    v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        poraui.text(mut v, "why", if s.dir_error.is_empty() { "No folders or images here" } else { s.dir_error }, t, poraui.Text { size: 12.0, muted: true })
+                    }
+                } else {
+                    poraui.list_box(mut v, "files", s.files, t, poraui.ListBox { row_height: 30.0, rows, checkmarks: false, surface: false }) { ev => .FileEvent(ev) }
+                }
+            }
+        }
+    }
+}
+
+priv fn place_line(s: Model, mut v: ui.View<Msg>, key: str, icon: poraui.theme.IconName, label: str, on: bool, act: Msg) {
+    let st = if on { v.style(ui.Style { bg: .Some(poraui.ink(s.theme.default)), radius: 5.0 }) } else { ui.StyleId.none() }
+    v.col(key, ui.Box { w: .Fill, style: st }) { mut v => line_button(mut v, "go", s.theme, .Some(icon), label, "", false, act) }
+}
+
+fn draw_open_file_modal(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    poraui.modal(mut v, "modal_open", "Open", t, poraui.Panel { width: 760.0, padding: 20.0, gap: 12.0 }, .CloseModal) { mut v =>
+        draw_browser(s, mut v, 11)
+        v.row("open_acts", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.row("path", ui.Box { w: .Fill }) { mut v =>
+                poraui.input(mut v, "in_open", "Select a file, or type a path", s.open_path_input, t, poraui.Input { size: .Sm, width: .Fill }) { move x => .SetOpenPath(move x) }
+            }
+            poraui.button(mut v, "cancel_open", "Cancel", t, studio_btn(.Outline), .CloseModal)
+            poraui.button(mut v, "confirm_open", "Open", t, studio_btn(.Primary, .None, false, s.open_path_input.trim().is_empty()), .RequestOpenFile(s.open_path_input.clone()))
+        }
+    }
+}
+
+/// The full path of what is typed as a name.
+pub fn Model.export_target(s: Model) -> str {
+    let name = s.export_path.trim()
+    if name.is_empty() || name.starts_with("/") || s.current_dir == "." { return name.clone() }
+    if s.current_dir.ends_with("/") { "${s.current_dir}$name" } else { "${s.current_dir}/$name" }
+}
+
+priv fn already_there(s: Model) -> bool {
+    let want = s.export_target()
+    for e in s.dir_entries { if !e.is_dir && e.full_path == want { return true } }
+    false
+}
+
+priv fn format_button(s: Model, mut v: ui.View<Msg>, key: str, label: str, fmt: photo_io.Format) {
+    let on = s.export_format == fmt
+    poraui.toggle_button(mut v, key, label, on, s.theme, studio_btn(if on { .Primary } else { .Outline }), .SetExportFormat(fmt))
+}
+
+fn draw_export_modal(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let layered = s.layered_format()
+    let scale = s.export_scale / 100.0
+    let (w, h) = (std.num.max(1u32, (s.session.doc.width.to_f32() * scale).to_u32()), std.num.max(1u32, (s.session.doc.height.to_f32() * scale).to_u32()))
+    let size = photo_io.estimate_export_bytes(s.session.doc, s.export_format, s.export_quality.to_u32(), scale)
+    let title = if layered { "Save As" } else { "Export As" }
+    poraui.modal(mut v, "modal_export", title, t, poraui.Panel { width: 760.0, padding: 20.0, gap: 12.0 }, .CloseModal) { mut v =>
+        draw_browser(s, mut v, 7)
+        v.row("fmts", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            format_button(s, mut v, "ef_bp", "BPHOTO", .Bphoto)
+            format_button(s, mut v, "ef_psd", "PSD", .Psd)
+            format_button(s, mut v, "ef_ora", "ORA", .Ora)
+            v.row("line", ui.Box { w: .Fixed(9.0), h: .Fixed(20.0), justify: .Center }) { mut v => poraui.separator(mut v, "l", .Vertical, t) }
+            format_button(s, mut v, "ef_png", "PNG", .Png)
+            format_button(s, mut v, "ef_jpg", "JPEG", .Jpeg)
+            format_button(s, mut v, "ef_qoi", "QOI", .Qoi)
+            format_button(s, mut v, "ef_tga", "TGA", .Tga)
+            format_button(s, mut v, "ef_ppm", "PPM", .Ppm)
+            format_button(s, mut v, "ef_bmp", "BMP", .Bmp)
+        }
+        v.row("how", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 18.0, align: .Center }) { mut v =>
+            if layered {
+                poraui.text(mut v, "keeps", "Keeps the layers", t, poraui.Text { size: 12.0, muted: true })
+            } else {
+                slim_slider(mut v, "exp_sc", "Scale %", s.export_scale, t, 25.0, 200.0, 5.0, 48.0, 130.0) { x => .SetExportScale(x) }
+                if s.export_format == .Jpeg { slim_slider(mut v, "exp_q", "Quality", s.export_quality, t, 10.0, 100.0, 1.0, 48.0, 130.0) { x => .SetExportQuality(x) } }
+            }
+            v.spacer("s", .Fill, .Hug)
+            poraui.text(mut v, "size", "$w × $h px, about ${fmt_bytes(size)}", t, poraui.Text { size: 12.0, muted: true })
+        }
+        let twice = already_there(s)
+        if twice { poraui.text(mut v, "twice", "${file_name(s.export_target())} exists and will be replaced.", t, poraui.Text { size: 12.0, color: .Some(t.danger) }) }
+        v.row("exp_acts", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.row("name", ui.Box { w: .Fill }) { mut v =>
+                poraui.input(mut v, "in_exp", "File name", s.export_path, t, poraui.Input { size: .Sm, width: .Fill }) { move x => .SetExportPath(move x) }
+            }
+            poraui.button(mut v, "cancel_exp", "Cancel", t, studio_btn(.Outline), .CloseModal)
+            poraui.button(mut v, "do_exp", if twice { "Replace" } else if layered { "Save" } else { "Export" }, t, studio_btn(.Primary, .None, false, s.export_path.trim().is_empty()), .ConfirmExport)
+        }
+    }
+}
+
+fn draw_unsaved_modal(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    poraui.modal(mut v, "modal_unsaved", "Save your changes?", t, poraui.Panel { width: 420.0, padding: 20.0, gap: 14.0 }, .CloseModal) { mut v =>
+        poraui.text(mut v, "what", "${file_name(s.session.doc.name)} has changes that are not saved. They are lost when you go on without saving.", t, poraui.Text { size: 13.0 })
+        v.row("acts", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            poraui.button(mut v, "discard", "Don't Save", t, studio_btn(.DangerSoft), .DiscardAndGo)
+            v.spacer("s", .Fill, .Hug)
+            poraui.button(mut v, "cancel", "Cancel", t, studio_btn(.Outline), .CloseModal)
+            poraui.button(mut v, "save", "Save…", t, studio_btn(.Primary), .SaveFirst)
+        }
+    }
+}

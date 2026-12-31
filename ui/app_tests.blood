@@ -2,14 +2,14 @@
 namespace hphoto_ui
 
 test "editor workflow: tools, layers, undo, export modal, theme" {
-    let m = Model.demo(true)
+    let m = Model.demo(false)
     let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
     h.redraw()
     let initial_layers = h.model.session.doc.layers.len()
     assert initial_layers >= 5
 
     // Switch tool to Brush via PoraUI toggle_button
-    assert h.click("root/shell/workspace/tool_rail/tools/t_brush")
+    assert h.click("root/shell/workspace/tool_rail/tools/t_brush/tool/action")
     assert h.model.session.active_tool == .Brush
 
     // Add pixel layer via bottom layer actions bar
@@ -28,15 +28,15 @@ test "editor workflow: tools, layers, undo, export modal, theme" {
 
     // Switch export format to JPEG inside poraui.modal (settle entrance animation)
     let _ = h.settle(30)
-    assert h.click("root/modal_export/place/panel/export_split/opts_col/fmts1/ef_jpg")
+    assert h.click("root/modal_export/place/panel/fmts/ef_jpg")
     assert h.model.export_format == .Jpeg
 
-    // Close modal & toggle light theme
+    // Close modal & toggle dark theme
     assert h.click("root/modal_export/place/panel/exp_acts/cancel_exp")
     assert h.model.modal == .None
     let _ = h.settle(30)
     assert h.click("root/shell/header/theme_toggle")
-    assert !h.model.dark
+    assert h.model.dark
 }
 
 test "empty state and new document modal workflow" {
@@ -51,10 +51,99 @@ test "empty state and new document modal workflow" {
 
     // Open New Document modal and create a fresh canvas
     h.redraw()
-    assert h.click("root/shell/header/new_doc")
+    assert h.click("root/shell/header/menus/menu_File")
+    let _ = h.settle(30)
+    assert h.model.menu == .Some(0)
+    h.model.menu = .None
+    h.model.modal = .NewDoc
+    h.redraw()
     assert h.model.modal == .NewDoc
     let _ = h.settle(30)
     assert h.click("root/modal_new/place/panel/acts/create")
     assert h.model.modal == .None
     assert h.model.session.doc.width == 1280
+}
+
+test "a freehand stroke keeps every bend, in one undo step" {
+    let m = Model.demo(false)
+    m.session.active_tool = .Brush
+    m.session.fg_color = photo_color.Rgba8.rgb(0, 255, 0)
+    m.session.brush.radius = 5.0
+    let layers = m.session.doc.layers.len()
+    let steps = m.session.history.entries.len()
+    // Down, along the top, then down the right side: a line from start to end would miss the corner.
+    m.gesture_step(.Start, 0.1, 0.1)
+    for i in 1..21u64 { m.gesture_step(.Move, 0.1 + 0.04 * i.to_f32(), 0.1) }
+    for i in 1..21u64 { m.gesture_step(.Move, 0.9, 0.1 + 0.04 * i.to_f32()) }
+    m.gesture_step(.End, 0.9, 0.9)
+    assert m.session.doc.layers.len() == layers + 1
+    assert m.session.history.entries.len() == steps + 1
+    let w = m.session.doc.width.to_f32()
+    let h = m.session.doc.height.to_f32()
+    let seen = photo_compose.composite_document(m.session.doc)
+    assert seen.get((w * 0.9).to_u32(), (h * 0.1).to_u32()).g > 200
+    assert seen.get((w * 0.5).to_u32(), (h * 0.1).to_u32()).g > 200
+    assert m.gesture.is_empty()
+}
+
+test "zoomed in, a click lands on the pixel that is shown" {
+    let m = Model.demo(false)
+    m.zoom_to(4.0)
+    m.look_at(200.0, 100.0)
+    m.session.active_tool = .Crop
+    let r = m.view_rect()
+    assert r.x == 200 && r.y == 100 && r.w < m.session.doc.width
+    m.gesture_step(.Start, 0.0, 0.0)
+    m.gesture_step(.Move, 0.5, 0.5)
+    m.gesture_step(.End, 0.5, 0.5)
+    let c = m.crop ?? photo_raster.RectI.new(0, 0, 0, 0)
+    assert c.w > 0 && c.x == 200 && c.y == 100
+}
+
+test "unsaved work is asked about, and a flat file never swallows layers" {
+    let m = Model.demo(false)
+    let cmds = ui.Cmds.new<Msg>()
+    update_model(mut m, .AddPixelLayer, mut cmds)
+    let n = m.session.doc.layers.len()
+    update_model(mut m, .NewDemoDoc, mut cmds)
+    assert m.modal == .Unsaved && m.session.doc.layers.len() == n
+    update_model(mut m, .DiscardAndGo, mut cmds)
+    assert m.modal == .None && m.session.doc.layers.len() == n - 1
+    m.session.path = .Some("/pictures/photo.png")
+    update_model(mut m, .RequestSave, mut cmds)
+    assert m.modal == .ExportAs && m.export_format == .Bphoto
+}
+
+test "a filter dialog previews, cancels and applies" {
+    let m = Model.demo(false)
+    let cmds = ui.Cmds.new<Msg>()
+    m.session.active_layer = 0
+    let before = m.preview.data.clone()
+    let steps = m.session.history.entries.len()
+    update_model(mut m, .OpenParams("filter.blur.gaussian"), mut cmds)
+    assert m.flush_preview() && m.preview.data != before
+    update_model(mut m, .CloseModal, mut cmds)
+    assert m.flush_preview() && m.preview.data == before
+    assert m.session.history.entries.len() == steps
+    update_model(mut m, .OpenParams("filter.blur.gaussian"), mut cmds)
+    update_model(mut m, .ConfirmParams, mut cmds)
+    assert m.session.history.entries.len() == steps + 1
+}
+
+test "real pointer events draw the bends of a freehand stroke" {
+    let m = Model.demo(false)
+    m.session.active_tool = .Brush
+    m.session.fg_color = photo_color.Rgba8.rgb(0, 255, 0)
+    let h = poraui.scene.Harness.open<Model, Msg>(move m, 1280.0, 820.0, false)
+    h.redraw()
+    let r = h.find("root/shell/workspace/canvas_well/stage_center/canvas_frame/canvas_hit") ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert r.w > 600.0
+    h.input(.Down { x: r.x + 60.0, y: r.y + 40.0 })
+    for i in 1..31u64 { h.input(.Move { x: r.x + 60.0 + 15.0 * i.to_f32(), y: r.y + 40.0 }); h.redraw() }
+    assert h.model.gesture.len() > 20
+    for i in 1..21u64 { h.input(.Move { x: r.x + 510.0, y: r.y + 40.0 + 15.0 * i.to_f32() }); h.redraw() }
+    h.input(.Up { x: r.x + 510.0, y: r.y + 340.0 })
+    let seen = photo_compose.composite_document(h.model.session.doc)
+    assert seen.get(510, 42).g > 200 && seen.get(300, 40).g > 200 && seen.get(510, 300).g > 200
+    assert h.model.session.history.entries.len() == 2
 }

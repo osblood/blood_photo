@@ -1,0 +1,751 @@
+/// Commands behind the toolbox and the menus: strokes, retouching, selections, fills, clipboard, layer and canvas transforms.
+/// Canvas transforms work on each layer by itself, so a crop, a rotation or a resize keeps the layer stack.
+namespace photo_engine
+
+/// What this file adds to the registry.
+fn tool_commands() -> Vec<CommandInfo> {
+    [
+        CommandInfo { id: "document.canvasSize", category: "document", summary: "Change canvas size around the center {width, height}" },
+        CommandInfo { id: "document.cropToSelection", category: "document", summary: "Crop to the bounds of the selection" },
+        CommandInfo { id: "document.trim", category: "document", summary: "Trim transparent borders" },
+        CommandInfo { id: "layer.translate", category: "layer", summary: "Move active layer {dx, dy}" },
+        CommandInfo { id: "layer.transform", category: "layer", summary: "Scale and rotate active layer around its center {scale_x, scale_y, angle}" },
+        CommandInfo { id: "layer.flip", category: "layer", summary: "Flip active layer {axis: horizontal|vertical}" },
+        CommandInfo { id: "layer.mergeDown", category: "layer", summary: "Merge active layer into the one below" },
+        CommandInfo { id: "layer.stampVisible", category: "layer", summary: "Add a new layer with everything that is visible" },
+        CommandInfo { id: "layer.rasterize", category: "layer", summary: "Turn a fill, shape or type layer into pixels" },
+        CommandInfo { id: "layer.viaCopy", category: "layer", summary: "New layer from the selected pixels" },
+        CommandInfo { id: "layer.clippingMask", category: "layer", summary: "Clip active layer to the one below, or release it" },
+        CommandInfo { id: "layer.addMask", category: "layer", summary: "Add a mask that shows the selection, or all" },
+        CommandInfo { id: "layer.invertMask", category: "layer", summary: "Invert the mask of active layer" },
+        CommandInfo { id: "layer.deleteMask", category: "layer", summary: "Remove the mask of active layer" },
+        CommandInfo { id: "layer.applyMask", category: "layer", summary: "Apply the mask to the pixels and remove it" },
+        CommandInfo { id: "layer.setText", category: "layer", summary: "Change active type layer {text, size, color}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.colorBalance", category: "adjustment", summary: "Add Color Balance {cyan_red, magenta_green, yellow_blue}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.channelMixer", category: "adjustment", summary: "Add monochrome Channel Mixer {red, green, blue}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.gradientMap", category: "adjustment", summary: "Add Gradient Map {from, to}" },
+        CommandInfo { id: "layer.newAdjustmentLayer.shadowsHighlights", category: "adjustment", summary: "Add Shadows/Highlights {shadows, highlights}" },
+        CommandInfo { id: "adjust.desaturate", category: "adjustment", summary: "Desaturate active pixel layer" },
+        CommandInfo { id: "adjust.invert", category: "adjustment", summary: "Invert colors of active pixel layer" },
+        CommandInfo { id: "edit.copy", category: "edit", summary: "Copy the selected pixels" },
+        CommandInfo { id: "edit.cut", category: "edit", summary: "Cut the selected pixels" },
+        CommandInfo { id: "edit.paste", category: "edit", summary: "Paste as a new layer" },
+        CommandInfo { id: "edit.clear", category: "edit", summary: "Clear the selected pixels" },
+        CommandInfo { id: "edit.fill", category: "edit", summary: "Fill the selection or layer {color}" },
+        CommandInfo { id: "edit.stroke", category: "edit", summary: "Stroke the edge of the selection {color, width}" },
+        CommandInfo { id: "paint.fill", category: "paint", summary: "Paint bucket {x, y, color, tolerance}" },
+        CommandInfo { id: "paint.gradient", category: "paint", summary: "Draw a gradient {x0, y0, x1, y1, from, to, style: linear|radial}" },
+        CommandInfo { id: "select.polygon", category: "selection", summary: "Lasso {points: \"x,y x,y ...\", op: replace|add|subtract|intersect}" },
+        CommandInfo { id: "select.wand", category: "selection", summary: "Magic wand {x, y, tolerance, contiguous, op}" },
+        CommandInfo { id: "select.expand", category: "selection", summary: "Expand selection {radius}" },
+        CommandInfo { id: "select.contract", category: "selection", summary: "Contract selection {radius}" },
+        CommandInfo { id: "select.border", category: "selection", summary: "Select a border around the selection {radius}" },
+        CommandInfo { id: "select.layerPixels", category: "selection", summary: "Select the opaque pixels of active layer" },
+        CommandInfo { id: "filter.noise.median", category: "filter", summary: "Median noise reduction {radius}" },
+        CommandInfo { id: "filter.other.maximum", category: "filter", summary: "Maximum, spreads light areas {radius}" },
+        CommandInfo { id: "filter.other.minimum", category: "filter", summary: "Minimum, spreads dark areas {radius}" },
+        CommandInfo { id: "filter.stylize.solarize", category: "filter", summary: "Solarize" },
+        CommandInfo { id: "filter.blur.radial", category: "filter", summary: "Radial zoom blur {amount}" },
+        CommandInfo { id: "filter.distort.pinch", category: "filter", summary: "Pinch or bulge {amount: -100..100}" },
+    ]
+}
+
+priv fn yes(message: str) -> CommandResult { CommandResult { ok: true, message: message.clone() } }
+priv fn no(message: str) -> CommandResult { CommandResult { ok: false, message: message.clone() } }
+
+fn active_index(s: Session) -> u64 {
+    if s.doc.layers.is_empty() { 0 } else { std.num.min(s.active_layer, s.doc.layers.len() - 1) }
+}
+
+/// What a layer shows by itself: without mask, styles, opacity or blending.
+priv fn plain_pixels(doc: photo_doc.Document, layer: photo_doc.Layer) -> photo_raster.Surface {
+    let one = layer.clone()
+    one.visible = true
+    one.opacity = 1.0
+    one.fill_opacity = 1.0
+    one.blend_mode = .Normal
+    one.clipping_mask = false
+    one.mask = .None
+    one.styles = photo_doc.LayerStyles {}
+    let single = photo_doc.Document {
+        name: ""
+        width: doc.width
+        height: doc.height
+        layers: [move one]
+        selection: photo_raster.SelectionMask.empty(0, 0)
+    }
+    photo_compose.composite_document(single)
+}
+
+/// A filter after an adjustment, as in a batch, works on the nearest pixel layer below: the adjustment stays.
+fn aim_at_pixels(mut s: Session) {
+    if s.doc.layers.is_empty() { return }
+    let i = active_index(s)
+    match s.doc.layers[i].kind { .Adjustment { .. } | .Group => (), _ => return }
+    while i > 0 {
+        i -= 1
+        if s.doc.layers[i].kind is .Pixel { .. } && !s.doc.layers[i].locked { s.active_layer = i; return }
+    }
+}
+
+/// Make the active layer pixels that cover the canvas. Says why when it cannot be done, or nothing.
+fn ready_pixels(mut s: Session) -> str {
+    if s.doc.layers.is_empty() { return "Document has no layers" }
+    let idx = active_index(s)
+    if s.doc.layers[idx].locked { return "${s.doc.layers[idx].name} is locked" }
+    let (w, h) = (s.doc.width, s.doc.height)
+    let (ox, oy) = (s.doc.layers[idx].offset_x, s.doc.layers[idx].offset_y)
+    match s.doc.layers[idx].kind {
+        .Adjustment { .. } => return "${s.doc.layers[idx].name} is an adjustment layer: select a pixel layer first"
+        .Group => return "${s.doc.layers[idx].name} is a group: select a pixel layer first"
+        .Pixel { surface } => {
+            let right = ox + surface.width.to_i32()
+            let bottom = oy + surface.height.to_i32()
+            if ox <= 0 && oy <= 0 && right >= w.to_i32() && bottom >= h.to_i32() { return "" }
+            // Grow to hold both the canvas and what lies outside it.
+            let x0 = std.num.min(0i32, ox)
+            let y0 = std.num.min(0i32, oy)
+            let x1 = std.num.max(w.to_i32(), right)
+            let y1 = std.num.max(h.to_i32(), bottom)
+            let grown = surface.resize_canvas((x1 - x0).to_u32(), (y1 - y0).to_u32(), ox - x0, oy - y0, photo_color.Rgba8.clear())
+            s.doc.layers[idx].kind = .Pixel { surface: move grown }
+            s.doc.layers[idx].offset_x = x0
+            s.doc.layers[idx].offset_y = y0
+        }
+        _ => {
+            let flat = plain_pixels(s.doc, s.doc.layers[idx])
+            s.doc.layers[idx].kind = .Pixel { surface: move flat }
+            s.doc.layers[idx].offset_x = 0
+            s.doc.layers[idx].offset_y = 0
+        }
+    }
+    ""
+}
+
+/// The pixels of the active layer, after `ready_pixels`.
+fn active_surface(s: Session) -> photo_raster.Surface {
+    if !s.doc.layers.is_empty() {
+        if s.doc.layers[active_index(s)].kind is .Pixel { surface } { return surface.clone() }
+    }
+    photo_raster.Surface.new(s.doc.width, s.doc.height)
+}
+
+/// `next` where the selection is, `cur` elsewhere. Without a selection: all of `next`.
+fn blend_selected(s: Session, cur: photo_raster.Surface, next: photo_raster.Surface) -> photo_raster.Surface {
+    if s.doc.selection.is_empty() { return next.clone() }
+    let l = s.doc.layers[active_index(s)]
+    let out = cur.clone()
+    for y in 0..s.doc.height {
+        for x in 0..s.doc.width {
+            let m = s.doc.selection.get(x, y)
+            if m == 0 { continue }
+            let lx = (x.to_i32() - l.offset_x).to_u32()
+            let ly = (y.to_i32() - l.offset_y).to_u32()
+            out.set(lx, ly, photo_color.lerp_rgba8(cur.get(lx, ly), next.get(lx, ly), photo_color.u8_to_f32(m)))
+        }
+    }
+    out
+}
+
+/// Put what was just added at the top directly above layer `below`, and make it active.
+priv fn place_above(mut s: Session, below: u64) {
+    let last = s.doc.layers.len() - 1
+    let want = std.num.min(below + 1, last)
+    if want < last { let _ = s.doc.move_layer(last, want) }
+    s.active_layer = want
+}
+
+/// Paint needs pixels: on an adjustment, shape, type, fill or group layer it goes to a new layer above it.
+priv fn paint_layer(mut s: Session) {
+    if s.doc.layers.is_empty() {
+        let _ = s.doc.add_empty_pixel_layer("Layer 1")
+        s.active_layer = 0
+        return
+    }
+    let idx = active_index(s)
+    if s.doc.layers[idx].kind is .Pixel { .. } { return }
+    let _ = s.doc.add_empty_pixel_layer("Layer ${s.doc.layers.len() + 1}")
+    place_above(mut s, idx)
+}
+
+/// `"x,y x,y ..."` as points.
+priv fn parse_points(raw: str) -> Vec<photo_raster.PointF> {
+    let out: Vec<photo_raster.PointF> = []
+    for pair in raw.split(" ") {
+        let xy = pair.split(",")
+        if xy.len() != 2 { continue }
+        let .Ok(x) = (try std.num.parse_f64(xy[0])) else { continue }
+        let .Ok(y) = (try std.num.parse_f64(xy[1])) else { continue }
+        out.push(photo_raster.PointF { x: x.to_f32(), y: y.to_f32() })
+    }
+    out
+}
+
+priv fn parse_op(p: str) -> photo_raster.SelectionOp {
+    match json_str(p, "op", "replace") {
+        "add" => .Add
+        "subtract" => .Subtract
+        "intersect" => .Intersect
+        _ => .Replace
+    }
+}
+
+/// One stroke along a path. The whole stroke has one coverage, so opacity does not build up where it crosses itself.
+priv fn stroke(mut s: Session, p: str) -> CommandResult {
+    let mode = json_str(p, "mode", "paint")
+    let pts = parse_points(json_str(p, "points", ""))
+    if pts.is_empty() {
+        pts.push(photo_raster.PointF { x: json_f32(p, "x0", 0.0), y: json_f32(p, "y0", 0.0) })
+        pts.push(photo_raster.PointF { x: json_f32(p, "x1", 32.0), y: json_f32(p, "y1", 32.0) })
+    }
+    if mode == "paint" { paint_layer(mut s) }
+    let why = ready_pixels(mut s)
+    if !why.is_empty() { return no(why) }
+    let idx = active_index(s)
+    let (ox, oy) = (s.doc.layers[idx].offset_x, s.doc.layers[idx].offset_y)
+    for i in 0..pts.len() {
+        pts[i] = photo_raster.PointF { x: pts[i].x - ox.to_f32(), y: pts[i].y - oy.to_f32() }
+    }
+    let radius = json_f32(p, "radius", s.brush.radius)
+    let cur = active_surface(s)
+    let cover = photo_compose.stroke_coverage(cur.width, cur.height, pts.view_of(), radius, json_f32(p, "hardness", s.brush.hardness))
+    let look: Option<photo_raster.Surface> = match mode {
+        "blur" => .Some(photo_compose.filter_gaussian_blur(cur, 3.0))
+        "sharpen" => .Some(photo_compose.filter_unsharp_mask(cur, 120.0, 1.5, 0))
+        _ => .None
+    }
+    let ink = photo_compose.StrokeInk {
+        mode: photo_compose.parse_stroke_mode(mode)
+        color: json_color(p, "color", s.fg_color)
+        opacity: photo_color.clamp01(json_f32(p, "opacity", 1.0))
+        dx: json_i32(p, "dx", 0)
+        dy: json_i32(p, "dy", 0)
+    }
+    let next = photo_compose.apply_stroke(cur, cover, ink, look)
+    s.doc.layers[idx].kind = .Pixel { surface: blend_selected(s, cur, next) }
+    let label = match mode {
+        "erase" => "Eraser"
+        "dodge" => "Dodge"
+        "burn" => "Burn"
+        "blur" => "Blur Tool"
+        "sharpen" => "Sharpen Tool"
+        "saturate" | "desaturate" => "Sponge"
+        "clone" => "Clone Stamp"
+        _ => "Brush Stroke"
+    }
+    s.commit(label)
+    yes("$label on ${s.doc.layers[idx].name}")
+}
+
+/// The same change for every layer and mask: `f` takes a canvas-sized picture. Shapes and type become pixels.
+priv fn each_layer(doc: photo_doc.Document, mut layers: Vec<photo_doc.Layer>, f: (photo_raster.Surface) -> photo_raster.Surface) {
+    for i in 0..layers.len() {
+        match layers[i].kind {
+            .Adjustment { .. } => ()
+            .Group => {
+                let kids = layers[i].children.clone()
+                each_layer(doc, mut kids, f)
+                layers[i].children = move kids
+            }
+            .Fill { .. } => ()
+            _ => {
+                let flat = f(plain_pixels(doc, layers[i]))
+                layers[i].kind = .Pixel { surface: move flat }
+                layers[i].offset_x = 0
+                layers[i].offset_y = 0
+            }
+        }
+        if layers[i].mask is .Some(m) {
+            let changed = m.clone()
+            let picture = f(gray_surface(m.width, m.height, m.data.view_of()))
+            changed.width = picture.width
+            changed.height = picture.height
+            changed.data = red_of(picture)
+            layers[i].mask = .Some(move changed)
+        }
+    }
+}
+
+priv fn gray_surface(w: u32, h: u32, data: [u8]) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(w, h)
+    for i in 0..data.len() {
+        let c = data[i]
+        out.data[i * 4] = c
+        out.data[i * 4 + 1] = c
+        out.data[i * 4 + 2] = c
+        out.data[i * 4 + 3] = 255
+    }
+    out
+}
+
+priv fn red_of(s: photo_raster.Surface) -> Vec<u8> {
+    let out = Vec.filled<u8>(s.width.to_u64() * s.height.to_u64(), 0u8)
+    for i in 0..out.len() { out[i] = s.data[i * 4] }
+    out
+}
+
+priv fn transform_canvas(mut s: Session, label: str, w: u32, h: u32, f: (photo_raster.Surface) -> photo_raster.Surface) -> CommandResult {
+    let layers = s.doc.layers.clone()
+    each_layer(s.doc, mut layers, f)
+    s.doc.layers = move layers
+    s.doc.width = w
+    s.doc.height = h
+    s.doc.selection = photo_raster.SelectionMask.empty(w, h)
+    s.commit(label)
+    yes(label)
+}
+
+/// Move the window on the document. Nothing is resampled: layers keep what lies outside, shapes and type stay editable.
+priv fn reframe(mut s: Session, label: str, x: i32, y: i32, w: u32, h: u32) -> CommandResult {
+    reframe_layers(mut s.doc.layers, x, y, w, h)
+    s.doc.width = w
+    s.doc.height = h
+    s.doc.selection = photo_raster.SelectionMask.empty(w, h)
+    s.commit(label)
+    yes("$label ${w}x${h}")
+}
+
+priv fn reframe_layers(mut layers: Vec<photo_doc.Layer>, x: i32, y: i32, w: u32, h: u32) {
+    for i in 0..layers.len() {
+        match layers[i].kind {
+            .Shape { shape } => {
+                let moved = shape.clone()
+                moved.kind = shift_shape(shape.kind, (0 - x).to_f32(), (0 - y).to_f32())
+                layers[i].kind = .Shape { shape: move moved }
+            }
+            .Text { data } => {
+                let moved = data.clone()
+                moved.x -= x.to_f32()
+                moved.y -= y.to_f32()
+                layers[i].kind = .Text { data: move moved }
+            }
+            .Pixel { .. } => {
+                layers[i].offset_x -= x
+                layers[i].offset_y -= y
+            }
+            .Group => {
+                let kids = layers[i].children.clone()
+                reframe_layers(mut kids, x, y, w, h)
+                layers[i].children = move kids
+            }
+            _ => ()
+        }
+        if layers[i].mask is .Some(m) {
+            let cut = gray_surface(m.width, m.height, m.data.view_of()).crop(photo_raster.RectI.new(x, y, w, h))
+            let next = m.clone()
+            next.width = w
+            next.height = h
+            next.data = red_of(cut)
+            layers[i].mask = .Some(move next)
+        }
+    }
+}
+
+priv fn shift_shape(k: photo_doc.VectorShapeKind, dx: f32, dy: f32) -> photo_doc.VectorShapeKind {
+    match k {
+        .Rect { x, y, w, h, radius } => .Rect { x: x + dx, y: y + dy, w, h, radius }
+        .Ellipse { cx, cy, rx, ry } => .Ellipse { cx: cx + dx, cy: cy + dy, rx, ry }
+        .Polygon { cx, cy, radius, sides, rotation_deg } => .Polygon { cx: cx + dx, cy: cy + dy, radius, sides, rotation_deg }
+        .Star { cx, cy, outer_radius, inner_radius, points, rotation_deg } => .Star { cx: cx + dx, cy: cy + dy, outer_radius, inner_radius, points, rotation_deg }
+        .Line { x0, y0, x1, y1, width } => .Line { x0: x0 + dx, y0: y0 + dy, x1: x1 + dx, y1: y1 + dy, width }
+    }
+}
+
+/// Bounds of the pixels that are not fully transparent.
+priv fn opaque_mask(s: photo_raster.Surface) -> photo_raster.SelectionMask {
+    let m = photo_raster.SelectionMask.empty(s.width, s.height)
+    for i in 0..m.data.len() { m.data[i] = s.data[i * 4 + 3] }
+    m
+}
+
+/// The selected part of the active layer, as large as the canvas.
+priv fn selected_pixels(s: Session) -> photo_raster.Surface {
+    let out = plain_pixels(s.doc, s.doc.layers[active_index(s)])
+    if s.doc.selection.is_empty() { return out }
+    for y in 0..out.height {
+        for x in 0..out.width {
+            let c = out.get(x, y)
+            let a = (c.a.to_u32() * s.doc.selection.get(x, y).to_u32() / 255u32).to_u8()
+            out.set(x, y, photo_color.Rgba8 { r: c.r, g: c.g, b: c.b, a })
+        }
+    }
+    out
+}
+
+priv fn add_adjustment(mut s: Session, name: str, move adj: photo_doc.Adjustment) -> CommandResult {
+    let _ = s.doc.add_adjustment_layer(name, move adj)
+    s.active_layer = s.doc.layers.len() - 1
+    s.commit(name)
+    yes("Added $name layer")
+}
+
+priv fn draw_gradient(mut s: Session, p: str) -> CommandResult {
+    let (x0, y0) = (json_f32(p, "x0", 0.0), json_f32(p, "y0", 0.0))
+    let (x1, y1) = (json_f32(p, "x1", s.doc.width.to_f32()), json_f32(p, "y1", 0.0))
+    let from_c = json_color(p, "from", s.fg_color)
+    let to_c = json_color(p, "to", s.bg_color)
+    let radial = json_str(p, "style", "linear") == "radial"
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let len2 = std.f32.max(dx * dx + dy * dy, 0.0001)
+    paint_layer(mut s)
+    let (ox, oy) = (s.doc.layers[active_index(s)].offset_x, s.doc.layers[active_index(s)].offset_y)
+    mutate_active_pixels(mut s, "Gradient") { surf =>
+        let out = surf.clone()
+        // Growing the layer to the canvas can only make a positive offset zero.
+        let (bx, by) = (std.num.min(0i32, ox).to_f32(), std.num.min(0i32, oy).to_f32())
+        for y in 0..out.height {
+            for x in 0..out.width {
+                let px = x.to_f32() + 0.5 + bx - x0
+                let py = y.to_f32() + 0.5 + by - y0
+                let t = if radial { ((px * px + py * py) / len2).sqrt() } else { (px * dx + py * dy) / len2 }
+                out.set(x, y, photo_color.lerp_rgba8(from_c, to_c, photo_color.clamp01(t)))
+            }
+        }
+        out
+    }
+}
+
+/// The commands of `tool_commands`, and those of the base registry that live here.
+fn execute_tool(mut s: Session, cmd: str, p: str) -> CommandResult {
+    let (w, h) = (s.doc.width, s.doc.height)
+    match cmd {
+        "document.resize" => {
+            let nw = std.num.max(1u32, json_u32(p, "width", w))
+            let nh = std.num.max(1u32, json_u32(p, "height", h))
+            let mode: photo_raster.Resample = match std.text.ascii_lower_str(json_str(p, "resample", "bilinear")) {
+                "nearest" => .Nearest
+                "bicubic" => .Bicubic
+                _ => .Bilinear
+            }
+            transform_canvas(mut s, "Image Size ${nw}x${nh}", nw, nh) { x => x.resize(nw, nh, mode) }
+        }
+        "document.crop" => reframe(mut s, "Crop", json_i32(p, "x", 0), json_i32(p, "y", 0), std.num.max(1u32, json_u32(p, "width", w)), std.num.max(1u32, json_u32(p, "height", h)))
+        "document.cropToSelection" => {
+            let .Some(b) = s.doc.selection.bounds() else { return no("Nothing is selected") }
+            reframe(mut s, "Crop", b.x, b.y, b.w, b.h)
+        }
+        "document.trim" => {
+            let .Some(b) = opaque_mask(photo_compose.composite_document(s.doc)).bounds() else { return no("The image is empty") }
+            reframe(mut s, "Trim", b.x, b.y, b.w, b.h)
+        }
+        "document.canvasSize" => {
+            let nw = std.num.max(1u32, json_u32(p, "width", w))
+            let nh = std.num.max(1u32, json_u32(p, "height", h))
+            reframe(mut s, "Canvas Size", (w.to_i32() - nw.to_i32()) / 2, (h.to_i32() - nh.to_i32()) / 2, nw, nh)
+        }
+        "document.rotate" => {
+            let ang = json_i32(p, "angle", 90)
+            if ang == 180 || ang == -180 { transform_canvas(mut s, "Rotate 180°", w, h) { x => x.rotate_180() } }
+            else if ang == 270 || ang == -90 { transform_canvas(mut s, "Rotate 90° CCW", h, w) { x => x.rotate_90_ccw() } }
+            else { transform_canvas(mut s, "Rotate 90° CW", h, w) { x => x.rotate_90_cw() } }
+        }
+        "document.flip" => {
+            if json_str(p, "axis", "horizontal").starts_with("v") { transform_canvas(mut s, "Flip Vertical", w, h) { x => x.flip_vertical() } }
+            else { transform_canvas(mut s, "Flip Horizontal", w, h) { x => x.flip_horizontal() } }
+        }
+        "select.rect" => {
+            s.doc.selection.select_rect(photo_raster.RectI.new(json_i32(p, "x", 0), json_i32(p, "y", 0), json_u32(p, "width", w / 2), json_u32(p, "height", h / 2)), parse_op(p))
+            s.commit("Rect Selection")
+            yes("Selected rectangle")
+        }
+        "select.ellipse" => {
+            s.doc.selection.select_ellipse(photo_raster.RectI.new(json_i32(p, "x", 0), json_i32(p, "y", 0), json_u32(p, "width", w / 2), json_u32(p, "height", h / 2)), parse_op(p))
+            s.commit("Ellipse Selection")
+            yes("Selected ellipse")
+        }
+        "select.polygon" => {
+            let pts = parse_points(json_str(p, "points", ""))
+            if pts.len() < 3 { return no("A lasso needs three points or more") }
+            s.doc.selection.select_polygon(pts.view_of(), parse_op(p))
+            s.commit("Lasso")
+            yes("Lasso selection")
+        }
+        "select.wand" => {
+            let merged = photo_compose.composite_document(s.doc)
+            let tol = std.num.min(255u32, json_u32(p, "tolerance", 32)).to_u8()
+            s.doc.selection.select_magic_wand(merged, json_u32(p, "x", 0), json_u32(p, "y", 0), tol, json_bool(p, "contiguous", true), parse_op(p))
+            s.commit("Magic Wand")
+            yes("Selected similar pixels")
+        }
+        "select.expand" | "select.contract" => {
+            if s.doc.selection.is_empty() { return no("Nothing is selected") }
+            let grow = cmd == "select.expand"
+            s.doc.selection.morph(std.num.min(64u32, json_u32(p, "radius", 4)), grow)
+            s.commit(if grow { "Expand Selection" } else { "Contract Selection" })
+            yes(if grow { "Expanded selection" } else { "Contracted selection" })
+        }
+        "select.border" => {
+            if s.doc.selection.is_empty() { return no("Nothing is selected") }
+            let r = std.num.clamp(json_u32(p, "radius", 4), 1u32, 64u32)
+            s.doc.selection = edge_of(s.doc.selection, r)
+            s.commit("Border Selection")
+            yes("Selected the border")
+        }
+        "select.layerPixels" => {
+            if s.doc.layers.is_empty() { return no("Document has no layers") }
+            s.doc.selection = opaque_mask(plain_pixels(s.doc, s.doc.layers[active_index(s)]))
+            s.commit("Select Layer Pixels")
+            yes("Selected layer pixels")
+        }
+        "paint.stroke" => stroke(mut s, p)
+        "paint.fill" => {
+            let (x, y) = (json_i32(p, "x", 0), json_i32(p, "y", 0))
+            if x < 0 || y < 0 || x >= w.to_i32() || y >= h.to_i32() { return no("Outside the canvas") }
+            let ink = json_color(p, "color", s.fg_color)
+            let tol = std.num.min(255u32, json_u32(p, "tolerance", 32)).to_u8()
+            paint_layer(mut s)
+            let l = s.doc.layers[active_index(s)]
+            let lx = (x - std.num.min(0i32, l.offset_x)).to_u32()
+            let ly = (y - std.num.min(0i32, l.offset_y)).to_u32()
+            mutate_active_pixels(mut s, "Paint Bucket") { surf =>
+                let out = surf.clone()
+                photo_compose.flood_fill(mut out, lx, ly, ink, tol)
+                out
+            }
+        }
+        "paint.gradient" => draw_gradient(mut s, p)
+        "edit.fill" => {
+            let ink = json_color(p, "color", s.fg_color)
+            paint_layer(mut s)
+            mutate_active_pixels(mut s, "Fill") { surf => photo_raster.Surface.filled(surf.width, surf.height, ink) }
+        }
+        "edit.stroke" => {
+            if s.doc.selection.is_empty() { return no("Nothing is selected") }
+            let ink = json_color(p, "color", s.fg_color)
+            let keep = s.doc.selection.clone()
+            s.doc.selection = edge_of(keep, std.num.clamp(json_u32(p, "width", 3), 1u32, 64u32))
+            paint_layer(mut s)
+            let why = ready_pixels(mut s)
+            if !why.is_empty() { s.doc.selection = move keep; return no(why) }
+            let cur = active_surface(s)
+            let next = photo_raster.Surface.filled(cur.width, cur.height, ink)
+            s.doc.layers[active_index(s)].kind = .Pixel { surface: blend_selected(s, cur, next) }
+            s.doc.selection = move keep
+            s.commit("Stroke Selection")
+            yes("Stroked the selection")
+        }
+        "edit.clear" => mutate_active_pixels(mut s, "Clear") { surf => photo_raster.Surface.new(surf.width, surf.height) }
+        "edit.copy" | "edit.cut" => {
+            if s.doc.layers.is_empty() { return no("Document has no layers") }
+            if s.doc.layers[active_index(s)].kind is .Adjustment { .. } { return no("An adjustment layer has no pixels to copy") }
+            s.clipboard = .Some(selected_pixels(s))
+            if cmd == "edit.copy" { return yes("Copied") }
+            mutate_active_pixels(mut s, "Cut") { surf => photo_raster.Surface.new(surf.width, surf.height) }
+        }
+        "edit.paste" => {
+            let .Some(clip) = s.clipboard else { return no("The clipboard is empty") }
+            let idx = active_index(s)
+            let _ = s.doc.add_pixel_layer("Pasted Layer", clip.clone())
+            place_above(mut s, idx)
+            s.commit("Paste")
+            yes("Pasted as a new layer")
+        }
+        "adjust.desaturate" => mutate_active_pixels(mut s, "Desaturate") { surf => photo_compose.map_pixels(surf) { c =>
+            let g = photo_color.f32_to_u8(photo_color.luma_601(photo_color.u8_to_f32(c.r), photo_color.u8_to_f32(c.g), photo_color.u8_to_f32(c.b)))
+            photo_color.Rgba8 { r: g, g: g, b: g, a: c.a }
+        } }
+        "adjust.invert" => mutate_active_pixels(mut s, "Invert Colors") { surf => photo_compose.map_pixels(surf) { c => photo_color.Rgba8 { r: 255 - c.r, g: 255 - c.g, b: 255 - c.b, a: c.a } } }
+        "filter.stylize.solarize" => mutate_active_pixels(mut s, "Solarize") { surf => photo_compose.map_pixels(surf) { c => photo_color.Rgba8 {
+            r: if c.r > 127 { 255 - c.r } else { c.r }
+            g: if c.g > 127 { 255 - c.g } else { c.g }
+            b: if c.b > 127 { 255 - c.b } else { c.b }
+            a: c.a
+        } } }
+        "filter.noise.median" | "filter.other.maximum" | "filter.other.minimum" => {
+            let r = std.num.clamp(json_u32(p, "radius", 1), 1u32, 8u32)
+            let rank: photo_compose.Rank = match cmd { "filter.other.maximum" => .Max, "filter.other.minimum" => .Min, _ => .Median }
+            let label = match cmd { "filter.other.maximum" => "Maximum", "filter.other.minimum" => "Minimum", _ => "Median" }
+            mutate_active_pixels(mut s, label) { surf => photo_compose.filter_rank(surf, r, rank) }
+        }
+        "filter.blur.radial" => {
+            let amt = photo_color.clamp01(json_f32(p, "amount", 20.0) / 100.0)
+            mutate_active_pixels(mut s, "Radial Blur") { surf => photo_compose.filter_zoom_blur(surf, amt) }
+        }
+        "filter.distort.pinch" => {
+            let amt = std.f32.clamp(json_f32(p, "amount", 40.0) / 100.0, -1.0, 1.0)
+            mutate_active_pixels(mut s, "Pinch") { surf => photo_compose.filter_pinch(surf, amt) }
+        }
+        "layer.newAdjustmentLayer.colorBalance" => {
+            let (cr, mg, yb) = (json_f32(p, "cyan_red", 0.0), json_f32(p, "magenta_green", 0.0), json_f32(p, "yellow_blue", 0.0))
+            add_adjustment(mut s, "Color Balance", .ColorBalance { midtones_cr: cr, midtones_mg: mg, midtones_yb: yb })
+        }
+        "layer.newAdjustmentLayer.channelMixer" => {
+            let (r, g, b) = (json_f32(p, "red", 40.0) / 100.0, json_f32(p, "green", 40.0) / 100.0, json_f32(p, "blue", 20.0) / 100.0)
+            add_adjustment(mut s, "Channel Mixer", .ChannelMixer { rr: r, rg: g, rb: b, monochrome: true })
+        }
+        "layer.newAdjustmentLayer.gradientMap" => {
+            let a = json_color(p, "from", s.bg_color)
+            let b = json_color(p, "to", s.fg_color)
+            add_adjustment(mut s, "Gradient Map", .GradientMap { stops: [photo_doc.GradientStop { position: 0.0, color: a }, photo_doc.GradientStop { position: 1.0, color: b }] })
+        }
+        "layer.newAdjustmentLayer.shadowsHighlights" => add_adjustment(mut s, "Shadows/Highlights", .ShadowsHighlights { shadows: json_f32(p, "shadows", 35.0), highlights: json_f32(p, "highlights", 0.0) })
+        _ => if cmd.starts_with("layer.") { execute_layer(mut s, cmd, p) } else { no("Unknown command: $cmd") }
+    }
+}
+
+/// The band of `r` pixels at both sides of the edge of `m`.
+priv fn edge_of(m: photo_raster.SelectionMask, r: u32) -> photo_raster.SelectionMask {
+    let half = std.num.max(1u32, (r + 1) / 2)
+    let out = m.clone()
+    out.morph(half, true)
+    if r > 1 {
+        let inner = m.clone()
+        inner.morph(half, false)
+        for i in 0..out.data.len() { out.data[i] = out.data[i] - std.num.min(out.data[i], inner.data[i]) }
+    } else {
+        for i in 0..out.data.len() { out.data[i] = out.data[i] - std.num.min(out.data[i], m.data[i]) }
+    }
+    out
+}
+
+priv fn execute_layer(mut s: Session, cmd: str, p: str) -> CommandResult {
+    if s.doc.layers.is_empty() { return no("Document has no layers") }
+    let idx = active_index(s)
+    let (w, h) = (s.doc.width, s.doc.height)
+    let name = s.doc.layers[idx].name.clone()
+    match cmd {
+        "layer.translate" => {
+            if s.doc.layers[idx].locked { return no("$name is locked") }
+            match s.doc.layers[idx].kind {
+                .Adjustment { .. } | .Fill { .. } | .Group => return no("$name has nothing to move")
+                _ => ()
+            }
+            s.doc.layers[idx].offset_x += json_i32(p, "dx", 0)
+            s.doc.layers[idx].offset_y += json_i32(p, "dy", 0)
+            s.commit("Move")
+            yes("Moved $name")
+        }
+        "layer.transform" => {
+            let (sx, sy) = (json_f32(p, "scale_x", 100.0) / 100.0, json_f32(p, "scale_y", 100.0) / 100.0)
+            let ang = json_f32(p, "angle", 0.0)
+            if sx.abs() < 0.01 || sy.abs() < 0.01 { return no("The scale is too small") }
+            let why = ready_pixels(mut s)
+            if !why.is_empty() { return no(why) }
+            let cur = active_surface(s)
+            let .Some(b) = opaque_mask(cur).bounds() else { return no("$name is empty") }
+            let (cx, cy) = (b.x.to_f32() + b.w.to_f32() * 0.5, b.y.to_f32() + b.h.to_f32() * 0.5)
+            let m = photo_raster.Affine2D.translate(cx, cy)
+                .mul(photo_raster.Affine2D.rotate_deg(ang))
+                .mul(photo_raster.Affine2D.scale(sx, sy))
+                .mul(photo_raster.Affine2D.translate(0.0 - cx, 0.0 - cy))
+            s.doc.layers[idx].kind = .Pixel { surface: cur.warp_affine(cur.width, cur.height, m) }
+            s.commit("Free Transform")
+            yes("Transformed $name")
+        }
+        "layer.flip" => {
+            let vertical = json_str(p, "axis", "horizontal").starts_with("v")
+            match s.doc.layers[idx].kind {
+                .Adjustment { .. } | .Fill { .. } | .Group => return no("$name has nothing to flip")
+                _ => ()
+            }
+            let flat = plain_pixels(s.doc, s.doc.layers[idx])
+            s.doc.layers[idx].kind = .Pixel { surface: if vertical { flat.flip_vertical() } else { flat.flip_horizontal() } }
+            s.doc.layers[idx].offset_x = 0
+            s.doc.layers[idx].offset_y = 0
+            s.commit("Flip Layer")
+            yes("Flipped $name")
+        }
+        "layer.mergeDown" => {
+            if idx == 0 { return no("There is no layer below") }
+            if s.doc.layers[idx - 1].kind is .Adjustment { .. } { return no("The layer below is an adjustment layer") }
+            let under = s.doc.layers[idx - 1].name.clone()
+            let two = photo_doc.Document {
+                name: ""
+                width: w
+                height: h
+                layers: [s.doc.layers[idx - 1].clone(), s.doc.layers[idx].clone()]
+                selection: photo_raster.SelectionMask.empty(0, 0)
+            }
+            two.layers[0].opacity = 1.0
+            two.layers[0].blend_mode = .Normal
+            two.layers[0].clipping_mask = false
+            two.layers[0].visible = true
+            let merged = photo_compose.composite_document(two)
+            s.doc.layers[idx - 1].kind = .Pixel { surface: move merged }
+            s.doc.layers[idx - 1].children = []
+            s.doc.layers[idx - 1].mask = .None
+            s.doc.layers[idx - 1].styles = photo_doc.LayerStyles {}
+            s.doc.layers[idx - 1].fill_opacity = 1.0
+            s.doc.layers[idx - 1].offset_x = 0
+            s.doc.layers[idx - 1].offset_y = 0
+            let _ = s.doc.remove_layer(idx)
+            s.active_layer = idx - 1
+            s.commit("Merge Down")
+            yes("Merged $name into $under")
+        }
+        "layer.stampVisible" => {
+            let merged = photo_compose.composite_document(s.doc)
+            let _ = s.doc.add_pixel_layer("Stamp Visible", move merged)
+            s.active_layer = s.doc.layers.len() - 1
+            s.commit("Stamp Visible")
+            yes("Stamped visible layers")
+        }
+        "layer.rasterize" => {
+            let why = ready_pixels(mut s)
+            if !why.is_empty() { return no(why) }
+            s.commit("Rasterize Layer")
+            yes("Rasterized $name")
+        }
+        "layer.viaCopy" => {
+            if s.doc.layers[idx].kind is .Adjustment { .. } { return no("An adjustment layer has no pixels to copy") }
+            let part = selected_pixels(s)
+            let _ = s.doc.add_pixel_layer("$name copy", move part)
+            place_above(mut s, idx)
+            s.commit("Layer via Copy")
+            yes("New layer from $name")
+        }
+        "layer.clippingMask" => {
+            if idx == 0 { return no("There is no layer below to clip to") }
+            let on = !s.doc.layers[idx].clipping_mask
+            s.doc.layers[idx].clipping_mask = on
+            s.commit(if on { "Create Clipping Mask" } else { "Release Clipping Mask" })
+            yes(if on { "Clipped $name to the layer below" } else { "Released $name" })
+        }
+        "layer.addMask" => {
+            s.doc.layers[idx].mask = .Some(if s.doc.selection.is_empty() { photo_doc.LayerMask.revealed(w, h) } else { photo_doc.LayerMask.from_selection(s.doc.selection) })
+            s.commit("Add Layer Mask")
+            yes("Added mask to $name")
+        }
+        "layer.invertMask" | "layer.deleteMask" | "layer.applyMask" => {
+            let .Some(m) = s.doc.layers[idx].mask else { return no("$name has no mask") }
+            if cmd == "layer.invertMask" {
+                let next = m.clone()
+                next.inverted = !next.inverted
+                s.doc.layers[idx].mask = .Some(move next)
+                s.commit("Invert Mask")
+                return yes("Inverted the mask")
+            }
+            if cmd == "layer.applyMask" {
+                let keep = m.clone()
+                let why = ready_pixels(mut s)
+                if !why.is_empty() { return no(why) }
+                let surf = active_surface(s)
+                let (ox, oy) = (s.doc.layers[idx].offset_x, s.doc.layers[idx].offset_y)
+                for y in 0..surf.height {
+                    for x in 0..surf.width {
+                        let (px, py) = (x.to_i32() + ox, y.to_i32() + oy)
+                        let a: u8 = if px < 0 || py < 0 { 0 } else { keep.sample(px.to_u32(), py.to_u32()) }
+                        let c = surf.get(x, y)
+                        surf.set(x, y, photo_color.Rgba8 { r: c.r, g: c.g, b: c.b, a: (c.a.to_u32() * a.to_u32() / 255u32).to_u8() })
+                    }
+                }
+                s.doc.layers[idx].kind = .Pixel { surface: move surf }
+            }
+            s.doc.layers[idx].mask = .None
+            s.commit(if cmd == "layer.applyMask" { "Apply Mask" } else { "Delete Mask" })
+            yes(if cmd == "layer.applyMask" { "Applied the mask" } else { "Deleted the mask" })
+        }
+        "layer.setText" => {
+            let .Text { data } = s.doc.layers[idx].kind else { return no("$name is not a type layer") }
+            let next = data.clone()
+            next.text = json_str(p, "text", next.text)
+            next.font_size = json_f32(p, "size", next.font_size)
+            next.color = json_color(p, "color", next.color)
+            s.doc.layers[idx].name = next.text.clone()
+            s.doc.layers[idx].kind = .Text { data: move next }
+            s.commit("Edit Type")
+            yes("Changed the text")
+        }
+        _ => no("Unknown command: $cmd")
+    }
+}

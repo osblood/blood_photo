@@ -1,0 +1,235 @@
+/// Freehand strokes as one coverage mask, the retouch tools that use it, and filters that look at a pixel's neighbours.
+namespace photo_compose
+
+/// What a stroke does to the pixels under it.
+@derive(Copy, Eq)
+pub enum StrokeMode {
+    Paint
+    Erase
+    Dodge
+    Burn
+    /// Blend toward a prepared picture: blur and sharpen.
+    Toward
+    Saturate
+    Desaturate
+    Clone
+}
+
+pub fn parse_stroke_mode(name: str) -> StrokeMode {
+    match name {
+        "erase" => .Erase
+        "dodge" => .Dodge
+        "burn" => .Burn
+        "blur" | "sharpen" => .Toward
+        "saturate" => .Saturate
+        "desaturate" => .Desaturate
+        "clone" => .Clone
+        _ => .Paint
+    }
+}
+
+@derive(Copy)
+pub struct StrokeInk {
+    pub mode: StrokeMode = .Paint
+    pub color: photo_color.Rgba8 = photo_color.Rgba8 { r: 0, g: 0, b: 0, a: 255 }
+    pub opacity: f32 = 1.0
+    /// Clone: the source is this far from the pixel that is painted.
+    pub dx: i32 = 0
+    pub dy: i32 = 0
+}
+
+/// Coverage of a round brush along `points`: the distance to the path decides, so a fast stroke has no gaps or beads.
+pub fn stroke_coverage(width: u32, height: u32, points: [photo_raster.PointF], radius: f32, hardness: f32) -> photo_raster.SelectionMask {
+    let out = photo_raster.SelectionMask.empty(width, height)
+    if points.is_empty() { return out }
+    let r = std.f32.max(radius, 0.5)
+    let hard = std.f32.min(photo_color.clamp01(hardness), std.f32.max(0.0, 1.0 - 1.0 / r))
+    let n = points.len()
+    for i in 0..n {
+        if i == 0 && n > 1 { continue }
+        let a = if i == 0 { points[0] } else { points[i - 1] }
+        let b = points[i]
+        let x0 = std.num.max(0i32, std.f32.floor(std.f32.min(a.x, b.x) - r - 1.0).to_i32())
+        let y0 = std.num.max(0i32, std.f32.floor(std.f32.min(a.y, b.y) - r - 1.0).to_i32())
+        let x1 = std.num.min(width.to_i32(), std.f32.ceil(std.f32.max(a.x, b.x) + r + 1.0).to_i32())
+        let y1 = std.num.min(height.to_i32(), std.f32.ceil(std.f32.max(a.y, b.y) + r + 1.0).to_i32())
+        let (ex, ey) = (b.x - a.x, b.y - a.y)
+        let len2 = ex * ex + ey * ey
+        let y = y0
+        while y < y1 {
+            let x = x0
+            while x < x1 {
+                let (px, py) = (x.to_f32() + 0.5 - a.x, y.to_f32() + 0.5 - a.y)
+                let t = if len2 > 0.0001 { photo_color.clamp01((px * ex + py * ey) / len2) } else { 0.0 }
+                let (qx, qy) = (px - ex * t, py - ey * t)
+                let d = (qx * qx + qy * qy).sqrt() / r
+                if d < 1.0 {
+                    let cov: f32 = if d <= hard { 1.0 } else {
+                        let k = 1.0 - (d - hard) / std.f32.max(1.0 - hard, 0.001)
+                        k * k * (3.0 - 2.0 * k)
+                    }
+                    let v = photo_color.f32_to_u8(cov)
+                    if v > out.get(x.to_u32(), y.to_u32()) { out.set(x.to_u32(), y.to_u32(), v) }
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+    out
+}
+
+priv fn scaled(c: photo_color.Rgba8, k: f32) -> photo_color.Rgba8 {
+    photo_color.Rgba8 {
+        r: photo_color.f32_to_u8(photo_color.clamp01(photo_color.u8_to_f32(c.r) * k))
+        g: photo_color.f32_to_u8(photo_color.clamp01(photo_color.u8_to_f32(c.g) * k))
+        b: photo_color.f32_to_u8(photo_color.clamp01(photo_color.u8_to_f32(c.b) * k))
+        a: c.a
+    }
+}
+
+priv fn saturated(c: photo_color.Rgba8, k: f32) -> photo_color.Rgba8 {
+    let (r, g, b) = (photo_color.u8_to_f32(c.r), photo_color.u8_to_f32(c.g), photo_color.u8_to_f32(c.b))
+    let l = photo_color.luma_601(r, g, b)
+    photo_color.Rgba8 {
+        r: photo_color.f32_to_u8(photo_color.clamp01(l + (r - l) * k))
+        g: photo_color.f32_to_u8(photo_color.clamp01(l + (g - l) * k))
+        b: photo_color.f32_to_u8(photo_color.clamp01(l + (b - l) * k))
+        a: c.a
+    }
+}
+
+/// `src` with the stroke on it. `look` is the prepared picture of `Toward`.
+pub fn apply_stroke(src: photo_raster.Surface, cover: photo_raster.SelectionMask, ink: StrokeInk, look: Option<photo_raster.Surface>) -> photo_raster.Surface {
+    let out = src.clone()
+    let .Some(b) = cover.bounds() else { return out }
+    let y = b.y
+    while y < b.bottom() {
+        let x = b.x
+        while x < b.right() {
+            let (ux, uy) = (x.to_u32(), y.to_u32())
+            let k = photo_color.u8_to_f32(cover.get(ux, uy)) * ink.opacity
+            if k > 0.001 {
+                let c = src.get(ux, uy)
+                let next = match ink.mode {
+                    .Paint => photo_color.composite_pixel(c, ink.color, .Normal, k, ux, uy)
+                    .Erase => photo_color.Rgba8 { r: c.r, g: c.g, b: c.b, a: photo_color.f32_to_u8(photo_color.u8_to_f32(c.a) * (1.0 - k)) }
+                    .Dodge => scaled(c, 1.0 + 0.35 * k)
+                    .Burn => scaled(c, 1.0 - 0.35 * k)
+                    .Saturate => saturated(c, 1.0 + 0.6 * k)
+                    .Desaturate => saturated(c, 1.0 - 0.6 * k)
+                    .Toward => if look is .Some(l) { photo_color.lerp_rgba8(c, l.get(ux, uy), k) } else { c }
+                    .Clone => {
+                        let (sx, sy) = (x + ink.dx, y + ink.dy)
+                        if sx < 0 || sy < 0 || sx >= src.width.to_i32() || sy >= src.height.to_i32() { c }
+                        else { photo_color.composite_pixel(c, src.get(sx.to_u32(), sy.to_u32()), .Normal, k, ux, uy) }
+                    }
+                }
+                out.set(ux, uy, next)
+            }
+            x += 1
+        }
+        y += 1
+    }
+    out
+}
+
+/// Every pixel by itself.
+pub fn map_pixels(s: photo_raster.Surface, f: (photo_color.Rgba8) -> photo_color.Rgba8) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(s.width, s.height)
+    for y in 0..s.height {
+        for x in 0..s.width { out.set(x, y, f(s.get(x, y))) }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum Rank { Min, Median, Max }
+
+/// Minimum, median or maximum of a square neighbourhood, per channel.
+pub fn filter_rank(s: photo_raster.Surface, radius: u32, rank: Rank) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(s.width, s.height)
+    let r = radius.to_i32()
+    let (w, h) = (s.width.to_i32(), s.height.to_i32())
+    let half = (radius * 2 + 1) * (radius * 2 + 1) / 2
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let off = (y.to_u64() * s.width.to_u64() + x.to_u64()) * 4
+            for ch in 0..3u64 {
+                let bins: [u32; 256] = [0; 256]
+                let lo: u8 = 255
+                let hi: u8 = 0
+                let dy = -r
+                while dy <= r {
+                    let ny = std.num.clamp(y.to_i32() + dy, 0i32, h - 1).to_u64()
+                    let dx = -r
+                    while dx <= r {
+                        let nx = std.num.clamp(x.to_i32() + dx, 0i32, w - 1).to_u64()
+                        let v = s.data[(ny * s.width.to_u64() + nx) * 4 + ch]
+                        if v < lo { lo = v }
+                        if v > hi { hi = v }
+                        if rank == .Median { bins[v.to_u64()] += 1 }
+                        dx += 1
+                    }
+                    dy += 1
+                }
+                let pick: u8 = match rank {
+                    .Min => lo
+                    .Max => hi
+                    .Median => {
+                        let seen: u32 = 0
+                        let at: u64 = lo.to_u64()
+                        while at < 255 {
+                            seen += bins[at]
+                            if seen > half { break }
+                            at += 1
+                        }
+                        at.to_u8()
+                    }
+                }
+                out.data[off + ch] = pick
+            }
+            out.data[off + 3] = s.data[off + 3]
+        }
+    }
+    out
+}
+
+/// Blur toward the center, as when a lens zooms.
+pub fn filter_zoom_blur(s: photo_raster.Surface, amount: f32) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(s.width, s.height)
+    let (cx, cy) = (s.width.to_f32() * 0.5, s.height.to_f32() * 0.5)
+    let steps: u32 = 12
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let (r, g, b, a): (u32, u32, u32, u32) = (0, 0, 0, 0)
+            for i in 0..steps {
+                let k = 1.0 - amount * 0.5 * i.to_f32() / steps.to_f32()
+                let c = s.sample_bilinear(cx + (x.to_f32() - cx) * k, cy + (y.to_f32() - cy) * k)
+                r += c.r.to_u32()
+                g += c.g.to_u32()
+                b += c.b.to_u32()
+                a += c.a.to_u32()
+            }
+            out.set(x, y, photo_color.Rgba8 { r: (r / steps).to_u8(), g: (g / steps).to_u8(), b: (b / steps).to_u8(), a: (a / steps).to_u8() })
+        }
+    }
+    out
+}
+
+/// Pinch (above zero) or bulge (below zero) around the center.
+pub fn filter_pinch(s: photo_raster.Surface, amount: f32) -> photo_raster.Surface {
+    let out = photo_raster.Surface.new(s.width, s.height)
+    let (cx, cy) = (s.width.to_f32() * 0.5, s.height.to_f32() * 0.5)
+    let reach = std.f32.max(1.0, std.f32.min(cx, cy))
+    for y in 0..s.height {
+        for x in 0..s.width {
+            let (dx, dy) = (x.to_f32() - cx, y.to_f32() - cy)
+            let d = (dx * dx + dy * dy).sqrt() / reach
+            if d >= 1.0 { out.set(x, y, s.get(x, y)); continue }
+            let k = 1.0 + amount * (1.0 - d) * (1.0 - d)
+            out.set(x, y, s.sample_bilinear(cx + dx * k, cy + dy * k))
+        }
+    }
+    out
+}

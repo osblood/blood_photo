@@ -29,3 +29,67 @@ test "command engine executes pipeline, adjustments, filters, and undo/redo" {
     let bad = execute(mut sess, "does.not.exist", "{}")
     assert !bad.ok
 }
+
+test "a freehand stroke follows its path and leaves an adjustment layer alone" {
+    let s = Session.new(sample_landscape_document(64, 48))
+    let n = s.doc.layers.len()
+    assert s.doc.layers[s.active_layer].kind is .Adjustment { .. }
+    // A path with a corner at (50, 6): a straight line from start to end would never come there.
+    let r = execute(mut s, "paint.stroke", "{\"points\":\"6,6 50,6 50,40\",\"radius\":3,\"hardness\":1,\"color\":\"#00ff00\"}")
+    assert r.ok
+    assert s.doc.layers.len() == n + 1
+    assert s.doc.layers[n - 1].kind is .Adjustment { .. }
+    let px = active_surface(s)
+    assert px.get(50, 6).g == 255 && px.get(50, 6).a == 255
+    assert px.get(30, 6).a == 255
+    assert px.get(28, 23).a == 0
+    // A filter goes to the pixels below, the eraser refuses: neither replaces the adjustment.
+    s.active_layer = n - 1
+    assert !execute(mut s, "paint.stroke", "{\"mode\":\"erase\"}").ok
+    assert execute(mut s, "filter.blur.gaussian", "{}").ok
+    assert s.active_layer == 0
+    assert s.doc.layers[n - 1].kind is .Adjustment { .. }
+}
+
+test "crop, rotate and flip keep the layers" {
+    let s = Session.new(sample_landscape_document(64, 48))
+    let n = s.doc.layers.len()
+    let before = photo_compose.composite_document(s.doc).get(30, 20)
+    assert execute(mut s, "document.crop", "{\"x\":10,\"y\":8,\"width\":40,\"height\":30}").ok
+    assert s.doc.layers.len() == n && s.doc.width == 40 && s.doc.height == 30
+    let after = photo_compose.composite_document(s.doc).get(20, 12)
+    assert after.r == before.r && after.g == before.g && after.b == before.b
+    assert execute(mut s, "document.rotate", "{\"angle\":90}").ok
+    assert s.doc.layers.len() == n && s.doc.width == 30 && s.doc.height == 40
+    assert execute(mut s, "document.flip", "{\"axis\":\"vertical\"}").ok
+    assert execute(mut s, "document.resize", "{\"width\":15,\"height\":20}").ok
+    assert s.doc.layers.len() == n && s.doc.width == 15
+}
+
+test "lasso, clear, copy and paste, and a moved layer" {
+    let s = Session.new(photo_doc.Document.new("t", 40, 40, .Some(photo_color.Rgba8.white())))
+    assert execute(mut s, "select.polygon", "{\"points\":\"5,5 35,5 35,20 5,20\"}").ok
+    assert s.doc.selection.get(20, 10) == 255 && s.doc.selection.get(20, 30) == 0
+    assert execute(mut s, "edit.copy", "{}").ok
+    assert execute(mut s, "edit.clear", "{}").ok
+    assert active_surface(s).get(20, 10).a == 0 && active_surface(s).get(20, 30).a == 255
+    assert execute(mut s, "edit.paste", "{}").ok
+    assert s.doc.layers.len() == 2
+    assert execute(mut s, "select.none", "{}").ok
+    assert execute(mut s, "layer.translate", "{\"dx\":10,\"dy\":15}").ok
+    // Paint where the moved layer has no pixels of its own: it grows, and keeps what it had.
+    assert execute(mut s, "paint.stroke", "{\"points\":\"3,3 4,3\",\"radius\":2,\"hardness\":1,\"color\":\"#ff0000\"}").ok
+    let shown = photo_compose.composite_document(s.doc)
+    assert shown.get(3, 3).r == 255 && shown.get(3, 3).g == 0
+    assert shown.get(30, 30).a == 255
+    assert execute(mut s, "layer.mergeDown", "{}").ok
+    assert s.doc.layers.len() == 1
+}
+
+test "every listed command is known" {
+    for c in list_commands() {
+        let s = Session.new(sample_landscape_document(24, 20))
+        s.active_layer = 0
+        assert !execute(mut s, c.id, "{}").message.starts_with("Unknown command")
+    }
+}

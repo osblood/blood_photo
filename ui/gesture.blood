@@ -1,0 +1,405 @@
+/// The canvas as something you work on: which part of the document is in view, what a drag does with each tool,
+/// and what is drawn over the picture while the pointer is down.
+namespace hphoto_ui
+
+@derive(Copy, Eq)
+pub enum Phase { Start, Move, End, Cancel }
+
+/// What surrounds the canvas: header, options, status and their lines; tools, inspector and theirs.
+const FRAME_H: f32 = 117.0
+const INSPECTOR_W: f32 = 358.0
+const MARGIN: f32 = 24.0
+
+/// How large the picture can be drawn.
+pub fn Model.room(s: Model) -> ui.Size {
+    ui.Size { w: std.f32.max(80.0, s.win_w - s.rail_width() - INSPECTOR_W - MARGIN * 2.0), h: std.f32.max(80.0, s.win_h - FRAME_H - MARGIN * 2.0) }
+}
+
+/// The part of the document that is in view, in pixels of the document.
+pub fn Model.view_rect(s: Model) -> photo_raster.RectI {
+    let room = s.room()
+    let z = s.session.zoom
+    let (dw, dh) = (s.session.doc.width, s.session.doc.height)
+    let w = std.num.clamp(std.f32.floor(room.w / z).to_u32(), 1u32, std.num.max(1u32, dw))
+    let h = std.num.clamp(std.f32.floor(room.h / z).to_u32(), 1u32, std.num.max(1u32, dh))
+    let x = std.num.clamp(s.view_x.to_i32(), 0i32, dw.to_i32() - w.to_i32())
+    let y = std.num.clamp(s.view_y.to_i32(), 0i32, dh.to_i32() - h.to_i32())
+    photo_raster.RectI.new(x, y, w, h)
+}
+
+/// The picture for the GPU: only what is in view, and not finer than the screen shows.
+pub fn Model.view_pixels(s: Model) -> photo_raster.Surface {
+    let r = s.view_rect()
+    let part = if r.w == s.preview.width && r.h == s.preview.height { s.preview.clone() } else { s.preview.crop(r) }
+    let z = s.session.zoom
+    if z >= 0.5 { return part }
+    let w = std.num.max(1u32, (r.w.to_f32() * z * 2.0).to_u32())
+    let h = std.num.max(1u32, (r.h.to_f32() * z * 2.0).to_u32())
+    part.resize(w, h, .Bilinear)
+}
+
+/// Show all of the document. A small one stays at 100%.
+pub fn Model.fit_view(mut s: Model) {
+    let room = s.room()
+    let k = std.f32.min(room.w / std.f32.max(1.0, s.session.doc.width.to_f32()), room.h / std.f32.max(1.0, s.session.doc.height.to_f32()))
+    s.session.zoom = std.f32.clamp(std.f32.min(1.0, k), 0.02, 16.0)
+    s.view_x = 0.0
+    s.view_y = 0.0
+    s.canvas_dirty = true
+}
+
+/// Zoom around the middle of what is in view.
+pub fn Model.zoom_to(mut s: Model, zoom: f32) {
+    let before = s.view_rect()
+    let (cx, cy) = (before.x.to_f32() + before.w.to_f32() * 0.5, before.y.to_f32() + before.h.to_f32() * 0.5)
+    s.session.zoom = std.f32.clamp(zoom, 0.02, 16.0)
+    let after = s.view_rect()
+    s.look_at(cx - after.w.to_f32() * 0.5, cy - after.h.to_f32() * 0.5)
+    s.status = "Zoom ${(s.session.zoom * 100.0).round().to_u32()}%"
+}
+
+/// Put pixel `(x, y)` at the top left, as far as the document goes.
+pub fn Model.look_at(mut s: Model, x: f32, y: f32) {
+    let r = s.view_rect()
+    s.view_x = std.f32.clamp(x, 0.0, s.session.doc.width.to_f32() - r.w.to_f32())
+    s.view_y = std.f32.clamp(y, 0.0, s.session.doc.height.to_f32() - r.h.to_f32())
+    s.canvas_dirty = true
+}
+
+/// Tools that work along the path of the pointer with a round brush.
+pub fn is_brush(t: photo_engine.ToolKind) -> bool {
+    match t {
+        .Brush | .Eraser | .CloneStamp | .Dodge | .Burn | .Blur | .Sharpen | .Sponge => true
+        _ => false
+    }
+}
+
+pub fn is_selector(t: photo_engine.ToolKind) -> bool {
+    match t { .MarqueeRect | .MarqueeEllipse | .Lasso | .MagicWand => true, _ => false }
+}
+
+priv fn stroke_mode(t: photo_engine.ToolKind) -> str {
+    match t {
+        .Eraser => "erase"
+        .CloneStamp => "clone"
+        .Dodge => "dodge"
+        .Burn => "burn"
+        .Blur => "blur"
+        .Sharpen => "sharpen"
+        .Sponge => "desaturate"
+        _ => "paint"
+    }
+}
+
+priv fn box_of(a: photo_raster.PointF, b: photo_raster.PointF) -> photo_raster.RectI {
+    let x0 = std.f32.min(a.x, b.x).round().to_i32()
+    let y0 = std.f32.min(a.y, b.y).round().to_i32()
+    let x1 = std.f32.max(a.x, b.x).round().to_i32()
+    let y1 = std.f32.max(a.y, b.y).round().to_i32()
+    photo_raster.RectI.new(x0, y0, (x1 - x0).to_u32(), (y1 - y0).to_u32())
+}
+
+fn Model.run_command(mut s: Model, cmd: str, params: str) -> bool {
+    let r = photo_engine.execute(mut s.session, cmd, params)
+    if r.ok { s.refresh_preview() }
+    s.status = r.message.clone()
+    if !r.ok { s.push_toast("Not possible", r.message, .Warning) }
+    r.ok
+}
+
+priv fn movable(l: photo_doc.Layer) -> bool {
+    if l.locked { return false }
+    match l.kind { .Pixel { .. } | .Shape { .. } | .Text { .. } => true, _ => false }
+}
+
+/// The topmost layer that shows something at this place. The bottom one is only taken when it is the only one.
+priv fn layer_at(s: Model, p: photo_raster.PointF) -> Option<u64> {
+    let i = s.session.doc.layers.len()
+    if p.x < 0.0 || p.y < 0.0 { return .None }
+    while i > 0 {
+        i -= 1
+        let l = s.session.doc.layers[i]
+        if !l.visible || !movable(l) || (i == 0 && s.session.doc.layers.len() > 1) { continue }
+        let one = l.clone()
+        one.opacity = 1.0
+        one.blend_mode = .Normal
+        one.clipping_mask = false
+        let single = photo_doc.Document { name: "", width: s.session.doc.width, height: s.session.doc.height, layers: [move one], selection: photo_raster.SelectionMask.empty(0, 0) }
+        if photo_compose.composite_document(single).get(p.x.to_u32(), p.y.to_u32()).a > 40 { return .Some(i) }
+    }
+    .None
+}
+
+/// One step of a drag. `nx` and `ny` are places in the picture on screen, 0 to 1, and beyond it when the pointer left it.
+pub fn Model.gesture_step(mut s: Model, phase: Phase, nx: f32, ny: f32) {
+    if s.empty_mode { return }
+    let r = s.view_rect()
+    let p = photo_raster.PointF { x: r.x.to_f32() + nx * r.w.to_f32(), y: r.y.to_f32() + ny * r.h.to_f32() }
+    let tool = s.session.active_tool
+    s.hover = .Some(p)
+    match phase {
+        .Start => {
+            s.gesture = [p]
+            if tool == .Hand { s.grab = photo_raster.PointF { x: nx, y: ny }; s.grab_view = photo_raster.PointF { x: r.x.to_f32(), y: r.y.to_f32() } }
+            if tool == .Move { s.start_move(p) }
+            if tool == .Eyedropper { s.sample(p) }
+        }
+        .Move => {
+            if s.gesture.is_empty() { return }
+            if tool == .Hand {
+                s.look_at(s.grab_view.x - (nx - s.grab.x) * r.w.to_f32(), s.grab_view.y - (ny - s.grab.y) * r.h.to_f32())
+                return
+            }
+            if tool == .Eyedropper { s.sample(p); return }
+            if is_brush(tool) || tool == .Lasso {
+                let last = s.gesture[s.gesture.len() - 1]
+                let (dx, dy) = (p.x - last.x, p.y - last.y)
+                if (dx * dx + dy * dy).sqrt() * s.session.zoom >= 1.5 { s.gesture.push(p) }
+            } else {
+                s.gesture = [s.gesture[0], p]
+            }
+            if tool == .Move { s.preview_move(p) }
+        }
+        .End => {
+            if s.gesture.is_empty() { return }
+            let path = std.mem.take(mut s.gesture)
+            let last = path[path.len() - 1]
+            if last.x != p.x || last.y != p.y { path.push(p) }
+            s.finish_gesture(tool, path.view_of())
+        }
+        .Cancel => {
+            s.gesture = []
+            s.drop_move()
+        }
+    }
+}
+
+priv fn Model.sample(mut s: Model, p: photo_raster.PointF) {
+    let doc = s.session.doc
+    if p.x < 0.0 || p.y < 0.0 || p.x >= doc.width.to_f32() || p.y >= doc.height.to_f32() { return }
+    let c = photo_compose.composite_document(doc).get(p.x.to_u32(), p.y.to_u32())
+    s.session.fg_color = c
+    s.color_picker.value = rgba_to_picker(c)
+    s.status = "Sampled ${c.to_hex()}"
+}
+
+priv fn Model.start_move(mut s: Model, p: photo_raster.PointF) {
+    if s.session.doc.layers.is_empty() { return }
+    // An adjustment layer has nothing to move: take what is under the pointer instead.
+    if !movable(s.session.doc.layers[active_layer_idx(s)]) {
+        if layer_at(s, p) is .Some(i) { s.session.active_layer = i } else { s.status = "Nothing to move here: select a layer"; return }
+    }
+    let l = s.session.doc.layers[active_layer_idx(s)]
+    s.move_from = .Some(photo_raster.PointI { x: l.offset_x, y: l.offset_y })
+}
+
+priv fn Model.preview_move(mut s: Model, p: photo_raster.PointF) {
+    let .Some(from_at) = s.move_from else { return }
+    let i = active_layer_idx(s)
+    let a = s.gesture[0]
+    s.session.doc.layers[i].offset_x = from_at.x + (p.x - a.x).round().to_i32()
+    s.session.doc.layers[i].offset_y = from_at.y + (p.y - a.y).round().to_i32()
+    s.stale = true
+}
+
+/// Put a layer that is being moved back.
+priv fn Model.drop_move(mut s: Model) {
+    let .Some(from_at) = std.mem.take(mut s.move_from) else { return }
+    let i = active_layer_idx(s)
+    s.session.doc.layers[i].offset_x = from_at.x
+    s.session.doc.layers[i].offset_y = from_at.y
+    s.stale = true
+}
+
+priv fn Model.finish_gesture(mut s: Model, tool: photo_engine.ToolKind, path: [photo_raster.PointF]) {
+    let a = path[0]
+    let b = path[path.len() - 1]
+    let hex = s.session.fg_color.to_hex()
+    let op = s.sel_op.clone()
+    let area = box_of(a, b)
+    let clicked = area.w < 3 && area.h < 3
+    if is_brush(tool) {
+        let (dx, dy): (i32, i32) = if tool == .CloneStamp {
+            let .Some(src) = s.clone_from else {
+                s.clone_from = .Some(a)
+                s.clone_shift = .None
+                s.status = "Clone source set: now paint where the copy must come"
+                return
+            }
+            let shift = s.clone_shift ?? photo_raster.PointI { x: (src.x - a.x).round().to_i32(), y: (src.y - a.y).round().to_i32() }
+            s.clone_shift = .Some(shift)
+            (shift.x, shift.y)
+        } else { (0, 0) }
+        let br = s.session.brush
+        let _ = s.run_command("paint.stroke", "{\"mode\":\"${stroke_mode(tool)}\",\"points\":\"${points_text(path)}\",\"radius\":${br.radius},\"hardness\":${br.hardness},\"opacity\":${br.opacity},\"color\":\"$hex\",\"dx\":$dx,\"dy\":$dy}")
+        return
+    }
+    match tool {
+        .Move => {
+            let moved = s.move_from.is_some()
+            s.drop_move()
+            let (dx, dy) = ((b.x - a.x).round().to_i32(), (b.y - a.y).round().to_i32())
+            if moved && (dx != 0 || dy != 0) { let _ = s.run_command("layer.translate", "{\"dx\":$dx,\"dy\":$dy}") }
+        }
+        .MarqueeRect | .MarqueeEllipse => {
+            if clicked { let _ = s.run_command("select.none", "{}"); return }
+            let cmd = if tool == .MarqueeRect { "select.rect" } else { "select.ellipse" }
+            let _ = s.run_command(cmd, "{\"x\":${area.x},\"y\":${area.y},\"width\":${area.w},\"height\":${area.h},\"op\":\"$op\"}")
+        }
+        .Lasso => {
+            if path.len() < 3 { let _ = s.run_command("select.none", "{}"); return }
+            let _ = s.run_command("select.polygon", "{\"points\":\"${points_text(path)}\",\"op\":\"$op\"}")
+        }
+        .MagicWand => { let _ = s.run_command("select.wand", "{\"x\":${b.x.to_i32()},\"y\":${b.y.to_i32()},\"tolerance\":${s.tolerance.to_u32()},\"op\":\"$op\"}") }
+        .PaintBucket => { let _ = s.run_command("paint.fill", "{\"x\":${b.x.to_i32()},\"y\":${b.y.to_i32()},\"tolerance\":${s.tolerance.to_u32()},\"color\":\"$hex\"}") }
+        .Gradient => {
+            if clicked { s.status = "Drag to draw a gradient"; return }
+            let style = if s.gradient_radial { "radial" } else { "linear" }
+            let _ = s.run_command("paint.gradient", "{\"x0\":${a.x},\"y0\":${a.y},\"x1\":${b.x},\"y1\":${b.y},\"from\":\"$hex\",\"to\":\"${s.session.bg_color.to_hex()}\",\"style\":\"$style\"}")
+        }
+        .Crop => {
+            let whole = photo_raster.RectI.new(0, 0, s.session.doc.width, s.session.doc.height)
+            let cut = area.intersect(whole)
+            if clicked || cut.is_empty() { s.crop = .None; return }
+            s.crop = .Some(cut)
+            s.status = "Crop to ${cut.w} × ${cut.h}: Enter applies, Esc cancels"
+        }
+        .ShapeRect => {
+            if clicked { s.status = "Drag to draw a rectangle"; return }
+            let _ = s.run_command("layer.newShapeLayer.rect", "{\"x\":${area.x},\"y\":${area.y},\"w\":${area.w},\"h\":${area.h},\"fill\":\"$hex\"}")
+        }
+        .ShapeEllipse => {
+            if clicked { s.status = "Drag to draw an ellipse"; return }
+            let (rx, ry) = (area.w.to_f32() * 0.5, area.h.to_f32() * 0.5)
+            let _ = s.run_command("layer.newShapeLayer.ellipse", "{\"cx\":${area.x.to_f32() + rx},\"cy\":${area.y.to_f32() + ry},\"rx\":$rx,\"ry\":$ry,\"fill\":\"$hex\"}")
+        }
+        .Line => {
+            if clicked { s.status = "Drag to draw a line"; return }
+            let _ = s.run_command("paint.stroke", "{\"points\":\"${points_text(path)}\",\"radius\":${s.session.brush.radius},\"hardness\":1,\"opacity\":${s.session.brush.opacity},\"color\":\"$hex\"}")
+        }
+        .Text => {
+            s.text_at = b
+            s.text_edits = false
+            s.draft = ""
+            s.modal = .TextEdit
+        }
+        .Zoom => {
+            s.zoom_to(s.session.zoom * 1.5)
+            let r = s.view_rect()
+            s.look_at(b.x - r.w.to_f32() * 0.5, b.y - r.h.to_f32() * 0.5)
+        }
+        _ => ()
+    }
+}
+
+priv fn points_text(path: [photo_raster.PointF]) -> str {
+    let parts: Vec<str> = []
+    for p in path { parts.push("${p.x},${p.y}") }
+    std.text.join(parts, " ")
+}
+
+// --- What lies over the picture ---
+
+priv fn solid(c: photo_color.Rgba8) -> ui.Color {
+    poraui.ink(poraui.core.RgbaColor { r: photo_color.srgb_to_linear(photo_color.u8_to_f32(c.r)), g: photo_color.srgb_to_linear(photo_color.u8_to_f32(c.g)), b: photo_color.srgb_to_linear(photo_color.u8_to_f32(c.b)), a: 1.0 })
+}
+
+/// One canvas box holds 256 lines at most, so a long path takes several.
+const PATH_PART: u64 = 200
+
+priv fn draw_path(mut v: ui.View<Msg>, key: str, size: ui.Size, pts: [ui.canvas.Pt], width: f32, ink: ui.Color, dash: f32 = 0.0) {
+    let n = pts.len()
+    if n == 0 { return }
+    let from_at: u64 = 0
+    let part: u64 = 0
+    while from_at < n {
+        let to_at = std.num.min(n, from_at + PATH_PART + 1)
+        v.canvas_static("${key}_$part", size) { mut c =>
+            let st = ui.canvas.StrokeStyle.plain(ink)
+            st.width = width
+            st.caps = if dash > 0.0 { ui.CAP_DASH } else { ui.CAP_ROUND }
+            st.dash_period = dash
+            st.dash_duty = 0.5
+            if n == 1 { c.line(pts[0], ui.canvas.Pt.new(pts[0].x + 0.1, pts[0].y), st) }
+            for i in (from_at + 1)..to_at { c.line(pts[i - 1], pts[i], st) }
+        }
+        v.decorative()
+        part += 1
+        from_at += PATH_PART
+    }
+}
+
+priv fn outline_points(a: ui.canvas.Pt, b: ui.canvas.Pt, round: bool) -> Vec<ui.canvas.Pt> {
+    if !round { return [a, ui.canvas.Pt.new(b.x, a.y), b, ui.canvas.Pt.new(a.x, b.y), a] }
+    let out: Vec<ui.canvas.Pt> = []
+    let (cx, cy, rx, ry) = ((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (b.x - a.x) * 0.5, (b.y - a.y) * 0.5)
+    for i in 0..65u64 {
+        let k = i.to_f32() / 64.0 * std.f32.PI * 2.0
+        out.push(ui.canvas.Pt.new(cx + rx * k.cos(), cy + ry * k.sin()))
+    }
+    out
+}
+
+/// Light under dark, so it shows on any picture.
+priv fn draw_outline(mut v: ui.View<Msg>, key: str, size: ui.Size, pts: [ui.canvas.Pt], dash: f32) {
+    draw_path(mut v, "${key}_a", size, pts, 2.5, poraui.ink(poraui.core.rgba32(0xffffffe0)))
+    draw_path(mut v, "${key}_b", size, pts, 1.0, poraui.ink(poraui.core.rgba32(0x101218ff)), dash)
+}
+
+priv fn on_screen(p: photo_raster.PointF, r: photo_raster.RectI, z: f32) -> ui.canvas.Pt { ui.canvas.Pt.new((p.x - r.x.to_f32()) * z, (p.y - r.y.to_f32()) * z) }
+
+fn draw_overlay(s: Model, mut v: ui.View<Msg>, size: ui.Size) {
+    let r = s.view_rect()
+    let z = s.session.zoom
+    let tool = s.session.active_tool
+    let pts: Vec<ui.canvas.Pt> = []
+    for p in s.gesture { pts.push(on_screen(p, r, z)) }
+    let wide = std.f32.max(1.0, s.session.brush.radius * 2.0 * z)
+    if !pts.is_empty() {
+        let a = pts[0]
+        let b = pts[pts.len() - 1]
+        match tool {
+            .Brush | .Line => draw_path(mut v, "ink", size, pts.view_of(), wide, solid(s.session.fg_color))
+            .Eraser => draw_path(mut v, "ink", size, pts.view_of(), wide, poraui.ink(poraui.core.rgba32(0xd2d2d2ff)))
+            .CloneStamp | .Dodge | .Burn | .Blur | .Sharpen | .Sponge => draw_outline(mut v, "path", size, pts.view_of(), 0.0)
+            .Lasso | .Gradient => draw_outline(mut v, "path", size, pts.view_of(), 0.0)
+            .MarqueeRect | .Crop | .ShapeRect => if pts.len() > 1 { draw_outline(mut v, "path", size, outline_points(a, b, false).view_of(), 8.0) }
+            .MarqueeEllipse | .ShapeEllipse => if pts.len() > 1 { draw_outline(mut v, "path", size, outline_points(a, b, true).view_of(), 0.0) }
+            _ => ()
+        }
+    }
+    if s.gesture.is_empty() && s.crop is .Some(c) {
+        let a = on_screen(photo_raster.PointF { x: c.x.to_f32(), y: c.y.to_f32() }, r, z)
+        let b = on_screen(photo_raster.PointF { x: c.right().to_f32(), y: c.bottom().to_f32() }, r, z)
+        let dim = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 }
+        v.canvas_static("crop_dim", size) { mut k =>
+            let sides: [(f32, f32, f32, f32); 4] = [(0.0, 0.0, size.w, a.y), (0.0, b.y, size.w, size.h), (0.0, a.y, a.x, b.y), (b.x, a.y, size.w, b.y)]
+            for (x0, y0, x1, y1) in sides {
+                k.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), dim, 0)
+                k.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), dim, 0)
+            }
+        }
+        v.decorative()
+        draw_outline(mut v, "crop", size, outline_points(a, b, false).view_of(), 0.0)
+    }
+    if (is_brush(tool) || tool == .Line) && s.hover is .Some(p) {
+        let c = on_screen(p, r, z)
+        v.canvas_static("ring", size) { mut k =>
+            let light = ui.canvas.StrokeStyle.plain(poraui.ink(poraui.core.rgba32(0xffffffd0)))
+            light.width = 2.5
+            let dark = ui.canvas.StrokeStyle.plain(poraui.ink(poraui.core.rgba32(0x101218ff)))
+            dark.width = 1.0
+            k.arc(c, std.f32.max(1.5, wide * 0.5), 0.0, std.f32.PI * 2.0, light)
+            k.arc(c, std.f32.max(1.5, wide * 0.5), 0.0, std.f32.PI * 2.0, dark)
+        }
+        v.decorative()
+    }
+}
+
+/// Too low for one column of tools: then the rail has two, as in Photoshop.
+fn Model.low_window(s: Model) -> bool { s.win_h < 815.0 }
+
+fn Model.rail_width(s: Model) -> f32 { if s.low_window() { 78.0 } else { 50.0 } }
+
+/// Height of the panel above the layers. It gives way so that the layers stay in view.
+fn Model.dock_height(s: Model) -> f32 { std.f32.clamp(s.win_h - 458.0, 170.0, 362.0) }

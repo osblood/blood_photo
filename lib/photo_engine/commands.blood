@@ -48,6 +48,12 @@ pub struct CmdError {
 
 /// Complete catalog of registered commands (displayed by `hphoto commands`).
 pub fn list_commands() -> Vec<CommandInfo> {
+    let all = base_commands()
+    for c in tool_commands() { all.push(c.clone()) }
+    all
+}
+
+priv fn base_commands() -> Vec<CommandInfo> {
     [
         CommandInfo { id: "document.new", category: "document", summary: "Create a new document {width, height, name, fill}" },
         CommandInfo { id: "document.info", category: "document", summary: "Inspect dimensions, DPI, and layer stack" },
@@ -106,7 +112,7 @@ pub fn list_commands() -> Vec<CommandInfo> {
         CommandInfo { id: "select.none", category: "selection", summary: "Deselect all" },
         CommandInfo { id: "select.invert", category: "selection", summary: "Invert active selection" },
         CommandInfo { id: "select.feather", category: "selection", summary: "Feather selection {radius}" },
-        CommandInfo { id: "paint.stroke", category: "paint", summary: "Paint brush stroke {x0, y0, x1, y1, radius, color, hardness}" },
+        CommandInfo { id: "paint.stroke", category: "paint", summary: "Brush stroke {points: \"x,y x,y ...\" or x0, y0, x1, y1, radius, hardness, opacity, color, mode: paint|erase|dodge|burn|blur|sharpen|saturate|desaturate|clone, dx, dy}" },
         CommandInfo { id: "history.undo", category: "history", summary: "Undo last action" },
         CommandInfo { id: "history.redo", category: "history", summary: "Redo next action" },
         CommandInfo { id: "histogram.compute", category: "analysis", summary: "Compute composite RGB & luminance histogram" },
@@ -115,7 +121,7 @@ pub fn list_commands() -> Vec<CommandInfo> {
 
 // --- JSON parameter extraction helpers ---
 
-priv fn json_f32(params: str, key: str, fallback: f32) -> f32 {
+fn json_f32(params: str, key: str, fallback: f32) -> f32 {
     let b = std.bytes.of_str(params)
     let cur = std.json.Cursor.new(b.view_of())
     let .Ok(f) = (try cur.field(key)) else { return fallback }
@@ -124,7 +130,7 @@ priv fn json_f32(params: str, key: str, fallback: f32) -> f32 {
     fallback
 }
 
-priv fn json_i32(params: str, key: str, fallback: i32) -> i32 {
+fn json_i32(params: str, key: str, fallback: i32) -> i32 {
     let b = std.bytes.of_str(params)
     let cur = std.json.Cursor.new(b.view_of())
     let .Ok(f) = (try cur.field(key)) else { return fallback }
@@ -133,12 +139,12 @@ priv fn json_i32(params: str, key: str, fallback: i32) -> i32 {
     fallback
 }
 
-priv fn json_u32(params: str, key: str, fallback: u32) -> u32 {
+fn json_u32(params: str, key: str, fallback: u32) -> u32 {
     let v = json_i32(params, key, fallback.to_i32())
     if v < 0 { 0 } else { v.to_u32() }
 }
 
-priv fn json_bool(params: str, key: str, fallback: bool) -> bool {
+fn json_bool(params: str, key: str, fallback: bool) -> bool {
     let b = std.bytes.of_str(params)
     let cur = std.json.Cursor.new(b.view_of())
     let .Ok(f) = (try cur.field(key)) else { return fallback }
@@ -146,7 +152,7 @@ priv fn json_bool(params: str, key: str, fallback: bool) -> bool {
     fallback
 }
 
-priv fn json_str(params: str, key: str, fallback: str) -> str {
+fn json_str(params: str, key: str, fallback: str) -> str {
     let b = std.bytes.of_str(params)
     let cur = std.json.Cursor.new(b.view_of())
     let .Ok(f) = (try cur.field(key)) else { return fallback.clone() }
@@ -154,48 +160,21 @@ priv fn json_str(params: str, key: str, fallback: str) -> str {
     fallback.clone()
 }
 
-priv fn json_color(params: str, key: str, fallback: photo_color.Rgba8) -> photo_color.Rgba8 {
+fn json_color(params: str, key: str, fallback: photo_color.Rgba8) -> photo_color.Rgba8 {
     let raw = json_str(params, key, "")
     if raw.is_empty() { return fallback }
     photo_color.parse_hex(raw) ?? fallback
 }
 
-/// Ensure active layer is a pixel surface (rasterizing active fill/shape/text layer if needed) and apply `op`.
-priv fn mutate_active_pixels(mut s: Session, label: str, op: (photo_raster.Surface) -> photo_raster.Surface) -> CommandResult {
-    if s.doc.layers.is_empty() {
-        return CommandResult { ok: false, message: "Document has no layers" }
-    }
-    let idx = std.num.min(s.active_layer, s.doc.layers.len() - 1)
-    let cur_surf: photo_raster.Surface = match s.doc.layers[idx].kind {
-        .Pixel { surface } => surface.clone()
-        _ => {
-            // Rasterize current non-pixel layer or composite if it's an adjustment/group.
-            let single = photo_doc.Document {
-                name: s.doc.name.clone()
-                width: s.doc.width
-                height: s.doc.height
-                layers: [s.doc.layers[idx].clone()]
-                selection: photo_raster.SelectionMask.empty(s.doc.width, s.doc.height)
-            }
-            photo_compose.composite_document(single)
-        }
-    }
-    let next_surf = op(cur_surf.clone())
-    // Respect active selection mask when non-empty.
-    if !s.doc.selection.is_empty() {
-        let blended = cur_surf.clone()
-        for y in 0..std.num.min(blended.height, next_surf.height) {
-            for x in 0..std.num.min(blended.width, next_surf.width) {
-                let m = s.doc.selection.get(x, y)
-                if m > 0 {
-                    blended.set(x, y, photo_color.lerp_rgba8(cur_surf.get(x, y), next_surf.get(x, y), photo_color.u8_to_f32(m)))
-                }
-            }
-        }
-        s.doc.layers[idx].kind = .Pixel { surface: move blended }
-    } else {
-        s.doc.layers[idx].kind = .Pixel { surface: move next_surf }
-    }
+/// Apply `op` to the pixels of the active layer, inside the selection when there is one.
+/// Fill, shape and type layers are rasterized first. Adjustment and group layers have no pixels and are refused.
+fn mutate_active_pixels(mut s: Session, label: str, op: (photo_raster.Surface) -> photo_raster.Surface) -> CommandResult {
+    let why = ready_pixels(mut s)
+    if !why.is_empty() { return CommandResult { ok: false, message: why } }
+    let idx = active_index(s)
+    let cur = active_surface(s)
+    let next = op(cur)
+    s.doc.layers[idx].kind = .Pixel { surface: blend_selected(s, cur, next) }
     s.commit(label)
     CommandResult { ok: true, message: label.clone() }
 }
@@ -227,6 +206,7 @@ pub fn document_info_json(doc: photo_doc.Document) -> str {
 pub fn execute(mut s: Session, command: str, params: str) -> CommandResult {
     let cmd = command.trim()
     let p = if params.trim().is_empty() { "{}" } else { params }
+    if cmd.starts_with("filter.") || cmd.starts_with("adjust.") { aim_at_pixels(mut s) }
     match cmd {
         "document.new" => {
             let w = std.num.max(1u32, json_u32(p, "width", 512))
@@ -239,50 +219,6 @@ pub fn execute(mut s: Session, command: str, params: str) -> CommandResult {
             CommandResult { ok: true, message: "Created ${w}x${h} document" }
         }
         "document.info" => CommandResult { ok: true, message: "Document info", data_json: document_info_json(s.doc) }
-        "document.resize" => {
-            let nw = std.num.max(1u32, json_u32(p, "width", s.doc.width))
-            let nh = std.num.max(1u32, json_u32(p, "height", s.doc.height))
-            let rname = std.text.ascii_lower_str(json_str(p, "resample", "bilinear"))
-            let mode: photo_raster.Resample = if rname == "nearest" { .Nearest } else if rname == "bicubic" { .Bicubic } else { .Bilinear }
-            let merged = photo_compose.composite_document(s.doc)
-            let resized = merged.resize(nw, nh, mode)
-            s.doc = photo_doc.Document.from_surface(s.doc.name.clone(), move resized)
-            s.active_layer = 0
-            s.commit("Resize ${nw}x${nh}")
-            CommandResult { ok: true, message: "Resized to ${nw}x${nh}" }
-        }
-        "document.crop" => {
-            let x = json_i32(p, "x", 0)
-            let y = json_i32(p, "y", 0)
-            let w = std.num.max(1u32, json_u32(p, "width", s.doc.width))
-            let h = std.num.max(1u32, json_u32(p, "height", s.doc.height))
-            let merged = photo_compose.composite_document(s.doc)
-            let cropped = merged.crop(photo_raster.RectI.new(x, y, w, h))
-            s.doc = photo_doc.Document.from_surface(s.doc.name.clone(), move cropped)
-            s.active_layer = 0
-            s.commit("Crop ${w}x${h}")
-            CommandResult { ok: true, message: "Cropped to ${w}x${h}" }
-        }
-        "document.rotate" => {
-            let ang = json_i32(p, "angle", 90)
-            let merged = photo_compose.composite_document(s.doc)
-            let rot = if ang == 180 || ang == -180 { merged.rotate_180() }
-                else if ang == 270 || ang == -90 { merged.rotate_90_ccw() }
-                else { merged.rotate_90_cw() }
-            s.doc = photo_doc.Document.from_surface(s.doc.name.clone(), move rot)
-            s.active_layer = 0
-            s.commit("Rotate $ang deg")
-            CommandResult { ok: true, message: "Rotated $ang deg" }
-        }
-        "document.flip" => {
-            let axis = std.text.ascii_lower_str(json_str(p, "axis", "horizontal"))
-            let merged = photo_compose.composite_document(s.doc)
-            let flipped = if axis == "vertical" || axis == "v" { merged.flip_vertical() } else { merged.flip_horizontal() }
-            s.doc = photo_doc.Document.from_surface(s.doc.name.clone(), move flipped)
-            s.active_layer = 0
-            s.commit("Flip $axis")
-            CommandResult { ok: true, message: "Flipped $axis" }
-        }
         "document.flatten" => {
             let merged = photo_compose.composite_document(s.doc)
             s.doc = photo_doc.Document.from_surface(s.doc.name.clone(), move merged)
@@ -660,18 +596,6 @@ pub fn execute(mut s: Session, command: str, params: str) -> CommandResult {
             let bg = s.bg_color
             mutate_active_pixels(mut s, "Render Clouds") { surf => photo_compose.render_clouds(surf.width, surf.height, fg, bg, sc, seed) }
         }
-        "select.rect" => {
-            let r = photo_raster.RectI.new(json_i32(p, "x", 0), json_i32(p, "y", 0), json_u32(p, "width", s.doc.width / 2), json_u32(p, "height", s.doc.height / 2))
-            s.doc.selection.select_rect(r, .Replace)
-            s.commit("Rect Selection")
-            CommandResult { ok: true, message: "Selected rectangle" }
-        }
-        "select.ellipse" => {
-            let r = photo_raster.RectI.new(json_i32(p, "x", 0), json_i32(p, "y", 0), json_u32(p, "width", s.doc.width / 2), json_u32(p, "height", s.doc.height / 2))
-            s.doc.selection.select_ellipse(r, .Replace)
-            s.commit("Ellipse Selection")
-            CommandResult { ok: true, message: "Selected ellipse" }
-        }
         "select.all" => {
             s.doc.selection = photo_raster.SelectionMask.all(s.doc.width, s.doc.height)
             s.commit("Select All")
@@ -692,31 +616,13 @@ pub fn execute(mut s: Session, command: str, params: str) -> CommandResult {
             s.commit("Feather Selection")
             CommandResult { ok: true, message: "Feathered selection" }
         }
-        "paint.stroke" => {
-            let x0 = json_f32(p, "x0", 0.0)
-            let y0 = json_f32(p, "y0", 0.0)
-            let x1 = json_f32(p, "x1", 32.0)
-            let y1 = json_f32(p, "y1", 32.0)
-            let br = photo_compose.BrushSpec {
-                radius: json_f32(p, "radius", s.brush.radius)
-                hardness: json_f32(p, "hardness", s.brush.hardness)
-                color: json_color(p, "color", s.fg_color)
-                opacity: json_f32(p, "opacity", 1.0)
-            }
-            mutate_active_pixels(mut s, "Brush Stroke") { surf =>
-                let out = surf.clone()
-                let pts: Vec<photo_raster.PointF> = [photo_raster.PointF { x: x0, y: y0 }, photo_raster.PointF { x: x1, y: y1 }]
-                photo_compose.paint_stroke(mut out, pts.view_of(), br, .None)
-                out
-            }
-        }
         "history.undo" => if s.undo() { CommandResult { ok: true, message: "Undone" } } else { CommandResult { ok: false, message: "Nothing to undo" } }
         "history.redo" => if s.redo() { CommandResult { ok: true, message: "Redone" } } else { CommandResult { ok: false, message: "Nothing to redo" } }
         "histogram.compute" => {
             let h = photo_compose.composite_document(s.doc).histogram()
             CommandResult { ok: true, message: "Computed histogram", data_json: std.json.encode(h) }
         }
-        _ => CommandResult { ok: false, message: "Unknown command: $cmd" }
+        _ => execute_tool(mut s, cmd, p)
     }
 }
 

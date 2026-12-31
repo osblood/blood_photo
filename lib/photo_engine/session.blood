@@ -18,6 +18,14 @@ pub enum ToolKind {
     Text
     Hand
     Zoom
+    Lasso
+    CloneStamp
+    Dodge
+    Burn
+    Blur
+    Sharpen
+    Sponge
+    Line
 }
 
 pub fn ToolKind.label(t: ToolKind) -> str {
@@ -37,6 +45,14 @@ pub fn ToolKind.label(t: ToolKind) -> str {
         .Text => "Type"
         .Hand => "Hand"
         .Zoom => "Zoom"
+        .Lasso => "Lasso"
+        .CloneStamp => "Clone Stamp"
+        .Dodge => "Dodge"
+        .Burn => "Burn"
+        .Blur => "Blur"
+        .Sharpen => "Sharpen"
+        .Sponge => "Sponge"
+        .Line => "Line"
     }
 }
 
@@ -57,6 +73,14 @@ pub fn ToolKind.shortcut(t: ToolKind) -> str {
         .Text => "T"
         .Hand => "H"
         .Zoom => "Z"
+        .Lasso => "L"
+        .CloneStamp => "S"
+        .Dodge => "O"
+        .Burn => "Shift+O"
+        .Blur => "R"
+        .Sharpen => "Shift+R"
+        .Sponge => "Y"
+        .Line => "N"
     }
 }
 
@@ -73,6 +97,8 @@ pub struct Session {
     pub dirty: bool = false
     pub revision: u64 = 1
     pub history: photo_doc.History
+    /// Pixels of the last copy or cut.
+    pub clipboard: Option<photo_raster.Surface> = .None
 }
 
 pub fn Session.new(doc: photo_doc.Document) -> Session {

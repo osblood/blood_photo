@@ -1,0 +1,406 @@
+/// The menu bar, what each menu holds, and the parameter dialogs of adjustments and filters.
+namespace hphoto_ui
+
+/// One line of a menu. Without a label it is a divider.
+pub struct MenuItem {
+    pub label: str = ""
+    pub hint: str = ""
+    pub act: Msg = .NoOp
+    pub off: bool = false
+}
+
+/// One slider of a parameter dialog.
+pub struct Param {
+    pub key: str
+    pub label: str
+    pub min: f32
+    pub max: f32
+    pub step: f32
+    pub value: f32
+}
+
+/// A command that waits for its values. While it is open the canvas shows what it would do.
+pub struct ParamDialog {
+    pub command: str
+    pub title: str
+    pub params: Vec<Param>
+}
+
+const MENUS: [str; 7] = ["File", "Edit", "Image", "Layer", "Select", "Filter", "View"]
+/// The list of blend modes opens as a menu too.
+const BLEND_MENU: u64 = 7
+const MENU_W: f32 = 54.0
+
+/// Room at the left of the header for the window buttons of macOS, which lie over the content.
+priv fn window_buttons() -> f32 { if std.os.macos() { 84.0 } else { 12.0 } }
+
+priv fn go(label: str, act: Msg, hint: str = "", off: bool = false) -> MenuItem {
+    MenuItem { label: label.clone(), hint: hint.clone(), act: act.clone(), off }
+}
+priv fn run(label: str, cmd: str, hint: str = "", off: bool = false) -> MenuItem {
+    go(label, .ApplyCommand(cmd.clone(), "{}"), hint, off)
+}
+priv fn ask(label: str, cmd: str) -> MenuItem { go("$label…", .OpenParams(cmd.clone())) }
+priv fn line() -> MenuItem { MenuItem {} }
+
+pub fn menu_items(s: Model, menu: u64) -> Vec<MenuItem> {
+    let none = s.session.doc.selection.is_empty()
+    match menu {
+        0 => [
+            go("New…", .OpenModal(.NewDoc), "⌘N"),
+            go("Open…", .OpenModal(.OpenFile), "⌘O"),
+            line(),
+            go("Save", .RequestSave, "⌘S"),
+            go("Save As…", .SaveAs, "⇧⌘S"),
+            go("Export As…", .StartExport, "⌥⇧⌘S"),
+            line(),
+            go("Open Sunset Demo", .NewDemoDoc),
+        ]
+        1 => [
+            go("Undo", .Undo, "⌘Z", !s.session.history.can_undo()),
+            go("Redo", .Redo, "⇧⌘Z", !s.session.history.can_redo()),
+            line(),
+            run("Cut", "edit.cut", "⌘X"),
+            run("Copy", "edit.copy", "⌘C"),
+            run("Paste", "edit.paste", "⌘V", s.session.clipboard.is_none()),
+            run("Clear", "edit.clear", "⌫", none),
+            line(),
+            run("Fill with Foreground", "edit.fill", "⌥⌫"),
+            ask("Stroke Selection", "edit.stroke"),
+            line(),
+            ask("Free Transform", "layer.transform"),
+        ]
+        2 => [
+            ask("Levels", "layer.newAdjustmentLayer.levels"),
+            ask("Brightness/Contrast", "layer.newAdjustmentLayer.brightnessContrast"),
+            ask("Hue/Saturation", "layer.newAdjustmentLayer.hueSaturation"),
+            run("Auto Tone", "adjust.autoTone"),
+            run("Auto Contrast", "adjust.autoContrast"),
+            run("Equalize", "adjust.equalize"),
+            run("Desaturate", "adjust.desaturate", "⇧⌘U"),
+            run("Invert Colors", "adjust.invert", "⌘I"),
+            line(),
+            ask("Image Size", "document.resize"),
+            ask("Canvas Size", "document.canvasSize"),
+            run("Crop to Selection", "document.cropToSelection", "", none),
+            run("Trim", "document.trim"),
+            line(),
+            go("Rotate 90° Clockwise", .ApplyCommand("document.rotate", "{\"angle\":90}")),
+            go("Rotate 90° Counterclockwise", .ApplyCommand("document.rotate", "{\"angle\":270}")),
+            go("Rotate 180°", .ApplyCommand("document.rotate", "{\"angle\":180}")),
+            go("Flip Horizontal", .ApplyCommand("document.flip", "{\"axis\":\"horizontal\"}")),
+            go("Flip Vertical", .ApplyCommand("document.flip", "{\"axis\":\"vertical\"}")),
+        ]
+        3 => [
+            go("New Layer", .AddPixelLayer, "⇧⌘N"),
+            run("Layer via Copy", "layer.viaCopy", "⌘J"),
+            go("Duplicate Layer", .DuplicateLayer),
+            go("Rename Layer…", .OpenModal(.Rename)),
+            go("Edit Text…", .EditText),
+            go("Layer Style…", .OpenModal(.LayerStyles)),
+            run("Delete Layer", "layer.delete"),
+            line(),
+            run("Add Layer Mask", "layer.addMask"),
+            run("Invert Mask", "layer.invertMask"),
+            run("Apply Mask", "layer.applyMask"),
+            run("Delete Mask", "layer.deleteMask"),
+            run("Clipping Mask On/Off", "layer.clippingMask", "⌥⌘G"),
+            line(),
+            run("Rasterize", "layer.rasterize"),
+            go("Flip Layer Horizontal", .ApplyCommand("layer.flip", "{\"axis\":\"horizontal\"}")),
+            go("Flip Layer Vertical", .ApplyCommand("layer.flip", "{\"axis\":\"vertical\"}")),
+            line(),
+            run("Merge Down", "layer.mergeDown", "⌘E"),
+            run("Stamp Visible", "layer.stampVisible"),
+            go("Flatten Image", .FlattenDoc),
+        ]
+        4 => [
+            run("All", "select.all", "⌘A"),
+            run("Deselect", "select.none", "⌘D", none),
+            run("Inverse", "select.invert", "⇧⌘I"),
+            run("Layer Pixels", "select.layerPixels"),
+            line(),
+            ask("Feather", "select.feather"),
+            ask("Expand", "select.expand"),
+            ask("Contract", "select.contract"),
+            ask("Border", "select.border"),
+        ]
+        5 => [
+            ask("Gaussian Blur", "filter.blur.gaussian"),
+            ask("Box Blur", "filter.blur.box"),
+            ask("Motion Blur", "filter.blur.motion"),
+            ask("Radial Blur", "filter.blur.radial"),
+            ask("Unsharp Mask", "filter.sharpen.unsharpMask"),
+            ask("High Pass", "filter.other.highPass"),
+            line(),
+            ask("Add Noise", "filter.noise.add"),
+            ask("Median", "filter.noise.median"),
+            ask("Maximum", "filter.other.maximum"),
+            ask("Minimum", "filter.other.minimum"),
+            line(),
+            ask("Twirl", "filter.distort.twirl"),
+            ask("Wave", "filter.distort.wave"),
+            ask("Pinch", "filter.distort.pinch"),
+            ask("Mosaic", "filter.pixelate.mosaic"),
+            line(),
+            run("Find Edges", "filter.stylize.findEdges"),
+            ask("Emboss", "filter.stylize.emboss"),
+            run("Solarize", "filter.stylize.solarize"),
+            ask("Vignette", "filter.lens.vignette"),
+            ask("Chromatic Aberration", "filter.lens.chromaticAberration"),
+            ask("Clouds", "filter.render.clouds"),
+        ]
+        6 => [
+            go("Zoom In", .ZoomIn, "⌘+"),
+            go("Zoom Out", .ZoomOut, "⌘−"),
+            go("Fit on Screen", .ZoomFit, "⌘0"),
+            go("100%", .ZoomReset, "⌘1"),
+            line(),
+            go("Command Palette…", .ToggleCommandPalette, "⌘K"),
+            go(if s.dark { "Light Appearance" } else { "Dark Appearance" }, .ToggleTheme),
+        ]
+        _ => {
+            let out: Vec<MenuItem> = []
+            let now: photo_color.BlendMode = if s.session.doc.layers.is_empty() { .Normal } else { s.session.doc.layers[active_layer_idx(s)].blend_mode }
+            let all = photo_color.all_layer_blend_modes()
+            for i in 0..all.len() { out.push(go(all[i].label(), .SetBlend(i), if all[i] == now { "✓" } else { "" })) }
+            out
+        }
+    }
+}
+
+priv fn par(key: str, label: str, min: f32, max: f32, value: f32, step: f32 = 1.0) -> Param {
+    Param { key: key.clone(), label: label.clone(), min, max, step, value }
+}
+
+/// The dialog of a command, or nothing when it has no values to ask.
+pub fn param_dialog(s: Model, cmd: str) -> Option<ParamDialog> {
+    let (dw, dh) = (s.session.doc.width.to_f32(), s.session.doc.height.to_f32())
+    let (title, params): (str, Vec<Param>) = match cmd {
+        "layer.newAdjustmentLayer.levels" => ("Levels", [par("in_black", "Black point", 0.0, 0.9, 0.0, 0.01), par("gamma", "Gamma", 0.1, 3.0, 1.0, 0.05), par("in_white", "White point", 0.1, 1.0, 1.0, 0.01)])
+        "layer.newAdjustmentLayer.brightnessContrast" => ("Brightness/Contrast", [par("brightness", "Brightness", -100.0, 100.0, 0.0), par("contrast", "Contrast", -100.0, 100.0, 0.0)])
+        "layer.newAdjustmentLayer.exposure" => ("Exposure", [par("exposure", "Exposure", -5.0, 5.0, 0.0, 0.05), par("offset", "Offset", -0.5, 0.5, 0.0, 0.01), par("gamma", "Gamma", 0.1, 3.0, 1.0, 0.05)])
+        "layer.newAdjustmentLayer.vibrance" => ("Vibrance", [par("vibrance", "Vibrance", -100.0, 100.0, 25.0), par("saturation", "Saturation", -100.0, 100.0, 0.0), par("temperature", "Temperature", -100.0, 100.0, 0.0), par("tint", "Tint", -100.0, 100.0, 0.0)])
+        "layer.newAdjustmentLayer.hueSaturation" => ("Hue/Saturation", [par("hue", "Hue", -180.0, 180.0, 0.0), par("saturation", "Saturation", -100.0, 100.0, 0.0), par("lightness", "Lightness", -100.0, 100.0, 0.0)])
+        "layer.newAdjustmentLayer.colorBalance" => ("Color Balance", [par("cyan_red", "Cyan – Red", -100.0, 100.0, 0.0), par("magenta_green", "Magenta – Green", -100.0, 100.0, 0.0), par("yellow_blue", "Yellow – Blue", -100.0, 100.0, 0.0)])
+        "layer.newAdjustmentLayer.blackAndWhite" => ("Black & White", [par("reds", "Reds", -200.0, 300.0, 40.0), par("greens", "Greens", -200.0, 300.0, 40.0), par("blues", "Blues", -200.0, 300.0, 20.0)])
+        "layer.newAdjustmentLayer.channelMixer" => ("Channel Mixer (mono)", [par("red", "Red", -200.0, 200.0, 40.0), par("green", "Green", -200.0, 200.0, 40.0), par("blue", "Blue", -200.0, 200.0, 20.0)])
+        "layer.newAdjustmentLayer.photoFilter" => ("Photo Filter", [par("density", "Density", 0.0, 100.0, 25.0)])
+        "layer.newAdjustmentLayer.shadowsHighlights" => ("Shadows/Highlights", [par("shadows", "Shadows", 0.0, 100.0, 35.0), par("highlights", "Highlights", 0.0, 100.0, 0.0)])
+        "layer.newAdjustmentLayer.posterize" => ("Posterize", [par("levels", "Levels", 2.0, 32.0, 4.0)])
+        "layer.newAdjustmentLayer.threshold" => ("Threshold", [par("level", "Level", 0.0, 255.0, 128.0)])
+        "filter.blur.gaussian" => ("Gaussian Blur", [par("radius", "Radius", 0.5, 60.0, 4.0, 0.5)])
+        "filter.blur.box" => ("Box Blur", [par("radius", "Radius", 1.0, 60.0, 4.0)])
+        "filter.blur.motion" => ("Motion Blur", [par("angle", "Angle", -180.0, 180.0, 0.0), par("distance", "Distance", 1.0, 100.0, 16.0)])
+        "filter.blur.radial" => ("Radial Blur", [par("amount", "Amount", 1.0, 100.0, 20.0)])
+        "filter.sharpen.unsharpMask" => ("Unsharp Mask", [par("amount", "Amount", 1.0, 400.0, 100.0), par("radius", "Radius", 0.5, 20.0, 2.0, 0.5), par("threshold", "Threshold", 0.0, 100.0, 2.0)])
+        "filter.other.highPass" => ("High Pass", [par("radius", "Radius", 0.5, 60.0, 6.0, 0.5)])
+        "filter.noise.add" => ("Add Noise", [par("amount", "Amount", 1.0, 100.0, 12.0)])
+        "filter.noise.median" => ("Median", [par("radius", "Radius", 1.0, 8.0, 1.0)])
+        "filter.other.maximum" => ("Maximum", [par("radius", "Radius", 1.0, 8.0, 1.0)])
+        "filter.other.minimum" => ("Minimum", [par("radius", "Radius", 1.0, 8.0, 1.0)])
+        "filter.distort.twirl" => ("Twirl", [par("angle", "Angle", -720.0, 720.0, 90.0, 5.0)])
+        "filter.distort.wave" => ("Wave", [par("amplitude", "Amplitude", 1.0, 60.0, 8.0), par("wavelength", "Wavelength", 4.0, 200.0, 48.0)])
+        "filter.distort.pinch" => ("Pinch", [par("amount", "Amount", -100.0, 100.0, 40.0)])
+        "filter.pixelate.mosaic" => ("Mosaic", [par("cell_size", "Cell size", 2.0, 80.0, 10.0)])
+        "filter.stylize.emboss" => ("Emboss", [par("angle", "Angle", -180.0, 180.0, 135.0), par("height", "Height", 1.0, 10.0, 2.0), par("amount", "Amount", 0.1, 5.0, 1.0, 0.1)])
+        "filter.lens.vignette" => ("Vignette", [par("strength", "Strength", 0.0, 1.0, 0.5, 0.05), par("midpoint", "Midpoint", 0.0, 1.0, 0.4, 0.05)])
+        "filter.lens.chromaticAberration" => ("Chromatic Aberration", [par("shift", "Shift", 1.0, 30.0, 4.0)])
+        "filter.render.clouds" => ("Clouds", [par("scale", "Scale", 8.0, 400.0, 64.0), par("seed", "Seed", 1.0, 100.0, 42.0)])
+        "select.feather" => ("Feather", [par("radius", "Radius", 1.0, 60.0, 5.0)])
+        "select.expand" => ("Expand", [par("radius", "By pixels", 1.0, 30.0, 4.0)])
+        "select.contract" => ("Contract", [par("radius", "By pixels", 1.0, 30.0, 4.0)])
+        "select.border" => ("Border", [par("radius", "Width", 1.0, 30.0, 4.0)])
+        "edit.stroke" => ("Stroke Selection", [par("width", "Width", 1.0, 40.0, 3.0)])
+        "layer.transform" => ("Free Transform", [par("scale_x", "Width %", 5.0, 400.0, 100.0), par("scale_y", "Height %", 5.0, 400.0, 100.0), par("angle", "Rotate", -180.0, 180.0, 0.0)])
+        "document.resize" => ("Image Size", [par("width", "Width", 16.0, 4096.0, dw), par("height", "Height", 16.0, 4096.0, dh)])
+        "document.canvasSize" => ("Canvas Size", [par("width", "Width", 16.0, 4096.0, dw), par("height", "Height", 16.0, 4096.0, dh)])
+        _ => return .None
+    }
+    .Some(ParamDialog { command: cmd.clone(), title, params })
+}
+
+pub fn ParamDialog.json(d: ParamDialog) -> str {
+    let out = "{"
+    for i in 0..d.params.len() {
+        let comma = if i > 0 { "," } else { "" }
+        out = "$out$comma\"${d.params[i].key}\":${d.params[i].value}"
+    }
+    "$out}"
+}
+
+/// A left-aligned line that is one button: menus and file lists.
+fn line_button(mut v: ui.View<Msg>, key: str, t: poraui.theme.Theme, icon: Option<poraui.theme.IconName>, label: str, hint: str, off: bool, act: Msg) {
+    let over = poraui.core.RgbaColor { r: t.accent.r, g: t.accent.g, b: t.accent.b, a: 0.14 }
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(26.0), style: v.style(ui.Style { opacity: if off { 0.4 } else { 1.0 } }) }) { mut v =>
+        v.row("face", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(8.0, 0.0), gap: 8.0, align: .Center }) { mut v =>
+            if icon is .Some(name) { poraui.pora_icon(mut v, "ic", name, 15.0, t.muted, "") }
+            poraui.text(mut v, "label", label, t, poraui.Text { size: 12.5 })
+            v.spacer("s", .Fill, .Hug)
+            if !hint.is_empty() { poraui.text(mut v, "hint", hint, t, poraui.Text { size: 11.0, muted: true }) }
+        }
+        if !off {
+            let clear = ui.Color.clear()
+            let st = v.style(ui.Style { bg: .Some(clear), color: .Some(clear), hover_bg: .Some(poraui.ink(over)), radius: 5.0, pad: ui.Insets.zero() })
+            v.button_box("hit", label, .Fill, .Fill, st, act.clone())
+        }
+    }
+}
+
+fn draw_menu_bar(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    v.row("menus", ui.Box { w: .Hug, align: .Center }) { mut v =>
+        for i in 0..MENUS.len() {
+            let open = s.menu == .Some(i)
+            let st = v.style(ui.Style {
+                bg: .Some(if open { poraui.ink(t.default) } else { ui.Color.clear() })
+                hover_bg: .Some(poraui.ink(t.default))
+                color: .Some(poraui.ink(t.foreground))
+                radius: 6.0
+                pad: ui.Insets.zero()
+                font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, align: .Center }
+            })
+            v.button_box("menu_${MENUS[i]}", MENUS[i], .Fixed(MENU_W), .Fixed(28.0), st, .ToggleMenu(i))
+        }
+    }
+}
+
+fn draw_open_menu(s: Model, mut v: ui.View<Msg>) {
+    let .Some(menu) = s.menu else { return }
+    let t = s.theme
+    let items = menu_items(s, menu)
+    let high: f32 = 12.0
+    for it in items { high += if it.label.is_empty() { 9.0 } else { 26.0 } }
+    let anchor = if menu == BLEND_MENU {
+        ui.Rect { x: v.vp().w - 346.0, y: 154.0 + s.dock_height(), w: 120.0, h: 30.0 }
+    } else {
+        ui.Rect { x: window_buttons() + MENU_W * menu.to_f32(), y: 9.0, w: MENU_W, h: 28.0 }
+    }
+    let tall = std.f32.min(high, v.vp().h - 70.0)
+    poraui.popover(mut v, "menu_open", t, poraui.Popover { anchor, width: if menu == BLEND_MENU { 200.0 } else { 252.0 }, height: tall, padding: 6.0, offset: 4.0 }, .CloseMenu) { mut v =>
+        v.scroll("items", ui.Box { w: .Fill, h: .Fixed(tall - 12.0) }) { mut v =>
+            for i in 0..items.len() {
+                let it = items[i]
+                if it.label.is_empty() {
+                    v.col("gap_$i", ui.Box { w: .Fill, h: .Fixed(9.0), justify: .Center }) { mut v => poraui.separator(mut v, "line", .Horizontal, t) }
+                } else {
+                    line_button(mut v, "item_$i", t, .None, it.label, it.hint, it.off, .PickMenu(menu, i))
+                }
+            }
+        }
+    }
+}
+
+fn draw_params_modal(s: Model, mut v: ui.View<Msg>) {
+    let .Some(d) = s.dialog else { return }
+    let t = s.theme
+    // No dimming: the canvas behind is the preview.
+    poraui.modal(mut v, "modal_params", d.title, t, poraui.Panel { width: 380.0, padding: 18.0, gap: 10.0, backdrop: .Transparent }, .CloseModal) { mut v =>
+        for i in 0..d.params.len() {
+            let q = d.params[i]
+            slim_slider(mut v, "p_$i", q.label, q.value, t, q.min, q.max, q.step, 104.0, 180.0) { x => .SetParam(i, x) }
+        }
+        v.row("acts", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.spacer("s", .Fill, .Hug)
+            poraui.button(mut v, "cancel", "Cancel", t, studio_btn(.Outline), .CloseModal)
+            poraui.button(mut v, "ok", "OK", t, studio_btn(.Primary, .Some(.Check)), .ConfirmParams)
+        }
+    }
+}
+
+/// Label, slider and value on one line.
+fn slim_slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, t: poraui.theme.Theme, min: f32, max: f32, step: f32, label_w: f32, width: f32, send: (f32) -> Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, gap: 8.0 }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed(label_w), align: .Center }) { mut v => poraui.text(mut v, "l", label, t, poraui.Text { size: 12.0 }) }
+        poraui.slider(mut v, "s", label, value, t, poraui.Slider { min, max, step, width, show_label: false }) { x => send(x) }
+        let shown = if step < 1.0 { "${(value * 100.0).round() / 100.0}" } else { "${value.round().to_i32()}" }
+        v.row("value", ui.Box { w: .Fixed(38.0), align: .Center, justify: .End }) { mut v => poraui.text(mut v, "n", shown, t, poraui.Text { size: 12.0, muted: true }) }
+    }
+}
+
+/// A dialog with one text: the words of a type layer, or the name of a layer.
+fn draw_text_modal(s: Model, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let naming = s.modal == .Rename
+    poraui.modal(mut v, "modal_text", if naming { "Rename Layer" } else { "Type" }, t, poraui.Panel { width: 420.0, padding: 18.0, gap: 12.0 }, .CloseModal) { mut v =>
+        poraui.input(mut v, "text", if naming { "Layer name" } else { "Your text" }, s.draft, t, poraui.Input { size: .Sm, width: .Fill }) { move x => .SetDraft(move x) }
+        if !naming { slim_slider(mut v, "size", "Size", s.text_size, t, 7.0, 200.0, 1.0, 60.0, 260.0) { x => .SetTextSize(x) } }
+        v.row("acts", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.spacer("s", .Fill, .Hug)
+            poraui.button(mut v, "cancel", "Cancel", t, studio_btn(.Outline), .CloseModal)
+            poraui.button(mut v, "ok", "OK", t, studio_btn(.Primary, .Some(.Check), false, s.draft.trim().is_empty()), .ConfirmDraft)
+        }
+    }
+}
+
+priv fn hot(mut v: ui.View<Msg>, ch: u8, act: Msg) { v.key(.Char { ch: ch.to_u32() }, ui.Mods {}, act.clone()) }
+priv fn hot_shift(mut v: ui.View<Msg>, ch: u8, act: Msg) { v.key(.Char { ch: ch.to_u32() }, ui.Mods { shift: true }, act.clone()) }
+priv fn hot_cmd(mut v: ui.View<Msg>, ch: u8, act: Msg, shift: bool = false) { v.key(.Char { ch: ch.to_u32() }, ui.Mods { cmd: true, shift }, act.clone()) }
+
+/// The keys of Photoshop. A text field that has the focus gets its letters first.
+fn declare_keys(s: Model, mut v: ui.View<Msg>) {
+    if s.modal != .None || s.cmd_palette.overlay.open || s.menu.is_some() { return }
+    hot(mut v, 'v', .SelectTool(.Move))
+    hot(mut v, 'm', .SelectTool(.MarqueeRect))
+    hot_shift(mut v, 'M', .SelectTool(.MarqueeEllipse))
+    hot(mut v, 'l', .SelectTool(.Lasso))
+    hot(mut v, 'w', .SelectTool(.MagicWand))
+    hot(mut v, 'c', .SelectTool(.Crop))
+    hot(mut v, 'i', .SelectTool(.Eyedropper))
+    hot(mut v, 'b', .SelectTool(.Brush))
+    hot(mut v, 's', .SelectTool(.CloneStamp))
+    hot(mut v, 'e', .SelectTool(.Eraser))
+    hot(mut v, 'g', .SelectTool(.PaintBucket))
+    hot_shift(mut v, 'G', .SelectTool(.Gradient))
+    hot(mut v, 'o', .SelectTool(.Dodge))
+    hot_shift(mut v, 'O', .SelectTool(.Burn))
+    hot(mut v, 'r', .SelectTool(.Blur))
+    hot_shift(mut v, 'R', .SelectTool(.Sharpen))
+    hot(mut v, 'y', .SelectTool(.Sponge))
+    hot(mut v, 't', .SelectTool(.Text))
+    hot(mut v, 'u', .SelectTool(.ShapeRect))
+    hot_shift(mut v, 'U', .SelectTool(.ShapeEllipse))
+    hot(mut v, 'n', .SelectTool(.Line))
+    hot(mut v, 'h', .SelectTool(.Hand))
+    hot(mut v, 'z', .SelectTool(.Zoom))
+    hot(mut v, 'x', .SwapColors)
+    hot(mut v, 'd', .ResetColors)
+    hot(mut v, '[', .SetBrushSize(s.session.brush.radius - 2.0))
+    hot(mut v, ']', .SetBrushSize(s.session.brush.radius + 2.0))
+    hot_cmd(mut v, 'n', .OpenModal(.NewDoc))
+    hot_cmd(mut v, 'n', .AddPixelLayer, true)
+    hot_cmd(mut v, 'o', .OpenModal(.OpenFile))
+    hot_cmd(mut v, 's', .RequestSave)
+    hot_cmd(mut v, 's', .SaveAs, true)
+    let s_key: u8 = 's'
+    v.key(.Char { ch: s_key.to_u32() }, ui.Mods { cmd: true, shift: true, opt: true }, .StartExport)
+    hot_cmd(mut v, 'z', .Undo)
+    hot_cmd(mut v, 'z', .Redo, true)
+    hot_cmd(mut v, 'x', .ApplyCommand("edit.cut", "{}"))
+    hot_cmd(mut v, 'c', .ApplyCommand("edit.copy", "{}"))
+    hot_cmd(mut v, 'v', .ApplyCommand("edit.paste", "{}"))
+    hot_cmd(mut v, 'a', .ApplyCommand("select.all", "{}"))
+    hot_cmd(mut v, 'd', .ApplyCommand("select.none", "{}"))
+    hot_cmd(mut v, 'i', .ApplyCommand("adjust.invert", "{}"))
+    hot_cmd(mut v, 'i', .ApplyCommand("select.invert", "{}"), true)
+    hot_cmd(mut v, 'u', .ApplyCommand("adjust.desaturate", "{}"), true)
+    hot_cmd(mut v, 'j', .ApplyCommand("layer.viaCopy", "{}"))
+    hot_cmd(mut v, 'e', .ApplyCommand("layer.mergeDown", "{}"))
+    let g: u8 = 'g'
+    v.key(.Char { ch: g.to_u32() }, ui.Mods { cmd: true, opt: true }, .ApplyCommand("layer.clippingMask", "{}"))
+    hot_cmd(mut v, 'k', .ToggleCommandPalette)
+    hot_cmd(mut v, '=', .ZoomIn)
+    hot_cmd(mut v, '+', .ZoomIn, true)
+    hot_cmd(mut v, '-', .ZoomOut)
+    hot_cmd(mut v, '0', .ZoomFit)
+    hot_cmd(mut v, '1', .ZoomReset)
+    if !s.session.doc.selection.is_empty() {
+        v.key(.Backspace, ui.Mods {}, .ApplyCommand("edit.clear", "{}"))
+        v.key(.Delete, ui.Mods {}, .ApplyCommand("edit.clear", "{}"))
+    }
+    v.key(.Backspace, ui.Mods { opt: true }, .ApplyCommand("edit.fill", "{}"))
+    if s.crop.is_some() {
+        v.key(.Enter, ui.Mods {}, .ApplyCrop)
+        v.key(.Escape, ui.Mods {}, .CancelCrop)
+    }
+}

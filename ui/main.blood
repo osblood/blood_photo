@@ -1,7 +1,7 @@
 /// Entry point for `hphoto_ui`: PoraUI native GPU desktop photo studio, real filesystem I/O, and full-res GPU snapshots.
 namespace hphoto_ui
 
-const SCENES: [str; 8] = ["editor", "adjustments", "filters", "color", "export_modal", "open_modal", "styles_modal", "empty"]
+const SCENES: [str; 12] = ["menu", "blend", "filter_dialog", "stroke", "editor", "adjustments", "filters", "color", "export_modal", "open_modal", "styles_modal", "empty"]
 
 priv fn flag_val(args: [str], flag: str) -> Option<str> {
     for i in 0..args.len() {
@@ -48,22 +48,35 @@ priv fn join_path(dir: str, name: str) -> str {
     "$dir/$name"
 }
 
-priv fn read_dir_entries(dir: str) -> Vec<DirItem> needs { std.sys.Fs } {
-    let out: Vec<DirItem> = []
-    let raw = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return out }
-    // Directories first (non-hidden), then supported image/document files.
+/// Folders first, then the images and documents this program can open, each by name.
+priv fn read_dir_entries(dir: str) -> (Vec<DirItem>, str) needs { std.sys.Fs } {
+    let folders: Vec<DirItem> = []
+    let files: Vec<DirItem> = []
+    let raw = std.sys.Fs.list(dir) catch { e => return ([], "Cannot read this folder: ${e.kind}") }
     for e in raw {
         if e.name.starts_with(".") { continue }
         if e.kind == .Dir {
-            out.push(DirItem { name: e.name.clone(), full_path: join_path(dir, e.name), is_dir: true, format_tag: "DIR" })
+            folders.push(DirItem { name: e.name.clone(), full_path: join_path(dir, e.name), is_dir: true })
+        } else if format_tag_for(e.name) is .Some(tag) {
+            files.push(DirItem { name: e.name.clone(), full_path: join_path(dir, e.name), is_dir: false, format_tag: tag })
         }
     }
-    for e in raw {
-        if e.name.starts_with(".") || e.kind == .Dir { continue }
-        if format_tag_for(e.name) is .Some(tag) {
-            out.push(DirItem { name: e.name.clone(), full_path: join_path(dir, e.name), is_dir: false, format_tag: tag })
-        }
-    }
+    folders.sort_by_key { x => std.text.ascii_lower_str(x.name) }
+    files.sort_by_key { x => std.text.ascii_lower_str(x.name) }
+    for f in files { folders.push(f.clone()) }
+    (move folders, "")
+}
+
+/// Where the list of recent files is kept.
+priv fn recent_file() -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? "."}/hero/var"
+    "$root/hphoto_ui_recent.txt"
+}
+
+priv fn read_recent() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    let text = std.sys.Fs.read_text_os(std.path.OsPath.from_str(recent_file())) catch { _ => return out }
+    for l in text.split("\n") { if !l.is_empty() && out.len() < 6 { out.push(l.clone()) } }
     out
 }
 
@@ -71,8 +84,10 @@ priv fn process_io_task(mut s: Model) -> bool needs { std.sys.Fs } {
     let .Some(task) = std.mem.take(mut s.pending_io) else { return false }
     match task {
         .ListDir(dir) => {
-            s.dir_entries = read_dir_entries(dir)
-            s.status = "Browsing $dir (${s.dir_entries.len()} items)"
+            let (entries, why) = read_dir_entries(dir)
+            s.files = file_rows(entries.view_of())
+            s.dir_entries = entries
+            s.dir_error = why
         }
         .OpenFile(path) => {
             match (try photo_engine.Session.from_file(path)) {
@@ -83,6 +98,7 @@ priv fn process_io_task(mut s: Model) -> bool needs { std.sys.Fs } {
                     s.session = move sess
                     s.empty_mode = false
                     s.record_recent(path)
+                    s.fit_view()
                     s.refresh_preview()
                     s.status = "Opened $path (${w}x${h}, $layers layers)"
                     s.push_toast("Opened File", "$path (${w}x${h})", .Success)
@@ -142,8 +158,13 @@ priv fn run_headless_snap(scene_name: str, dark: bool, width: u32, height: u32, 
         return 2
     }
     defer sh.close()
+    m.win_w = width.to_f32()
+    m.win_h = height.to_f32()
+    m.home = "/Users/you"
+    m.current_dir = "/Users/you/Pictures"
     if !m.empty_mode && !m.preview.is_empty() {
-        m.canvas_image = sh.upload_image(m.preview.data.view_of(), m.preview.width.to_u64(), m.preview.height.to_u64())
+        let shown = m.view_pixels()
+        m.canvas_image = sh.upload_image(shown.data.view_of(), shown.width.to_u64(), shown.height.to_u64())
     }
     if !m.bg_thumb.is_empty() {
         m.bg_thumb_image = sh.upload_image(m.bg_thumb.data.view_of(), m.bg_thumb.width.to_u64(), m.bg_thumb.height.to_u64())
@@ -210,7 +231,7 @@ pub fn main() -> u8 {
         }
         if flag_val(args.view_of(), "--snap") is .Some(snap_path) {
             let scene_name = flag_val(args.view_of(), "--scene") ?? "editor"
-            let dark = (flag_val(args.view_of(), "--theme") ?? "dark") != "light"
+            let dark = (flag_val(args.view_of(), "--theme") ?? "light") == "dark"
             let (w, h) = parse_size(flag_val(args.view_of(), "--size") ?? "1280x820")
             return run_headless_snap(scene_name, dark, w, h, snap_path)
         }
@@ -223,33 +244,51 @@ pub fn main() -> u8 {
         let model = if first_positional_file(args.view_of()) is .Some(path) {
             match (try photo_engine.Session.from_file(path)) {
                 .Ok(sess) => {
-                    let m = Model.from_session(move sess, true)
+                    let m = Model.from_session(move sess, false)
                     m.record_recent(path)
                     m.status = "Opened $path"
                     m
                 }
                 .Err(e) => {
-                    let m = Model.demo(true)
+                    let m = Model.demo(false)
                     m.status = "Could not open $path: ${e.message}"
                     m
                 }
             }
         } else {
-            Model.demo(true)
+            Model.demo(false)
         }
-        model.dir_entries = read_dir_entries(".")
+        model.home = std.sys.Env.var("HOME") ?? ""
+        if !model.home.is_empty() { model.current_dir = model.home.clone() }
+        model.recent_files = read_recent()
+        let recent_at = recent_file()
+        model.recent_saved = std.text.join(model.recent_files, "\n")
+        model.fit_view()
 
         ui_debug.run_with_window(
             "Blood Photo",
             1280.0,
             820.0,
-            ui.tokens.Theme.Dark,
+            ui.tokens.Theme.Light,
             watch,
             mut model,
             { s, mut v => ui.App.draw(s, mut v) },
             { mut s, move msg, move cmds => { ui.App.on(mut s, msg, mut cmds); cmds } },
             { mut s, move news =>
                 let changed = process_io_task(mut s)
+                if news.w > 0.0 && (news.w != s.win_w || news.h != s.win_h) {
+                    s.win_w = news.w
+                    s.win_h = news.h
+                    s.canvas_dirty = true
+                    changed = true
+                }
+                if s.flush_preview() { changed = true }
+                let recent = std.text.join(s.recent_files, "\n")
+                if recent != s.recent_saved {
+                    let bytes = std.bytes.of_str(recent)
+                    std.sys.Fs.write_atomic(recent_at, bytes.view_of()) catch { e => s.status = "Recent files are not kept: ${e.kind}" }
+                    s.recent_saved = recent
+                }
                 if !news.images.is_empty() {
                     if !s.canvas_image.is_none() { s.release_images.push(s.canvas_image) }
                     s.canvas_image = news.images[0]
@@ -265,10 +304,11 @@ pub fn main() -> u8 {
                 }
                 if s.canvas_dirty && !s.empty_mode && !s.preview.is_empty() {
                     s.canvas_dirty = false
+                    let shown = s.view_pixels()
                     wish.images.push(ui_debug.Pixels {
-                        rgba: s.preview.data.clone()
-                        wide: s.preview.width.to_u64()
-                        high: s.preview.height.to_u64()
+                        wide: shown.width.to_u64()
+                        high: shown.height.to_u64()
+                        rgba: shown.data.clone()
                     })
                     wish.images.push(ui_debug.Pixels {
                         rgba: s.bg_thumb.data.clone()

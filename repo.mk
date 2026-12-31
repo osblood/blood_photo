@@ -35,12 +35,10 @@ test-app: ui ## Run hostless PoraUI harness tests for hphoto_ui
 
 snap: ui ## Capture and verify headless PNG screenshots of hphoto_ui scenes
 	@mkdir -p target/snaps
-	@for s in editor adjustments filters color export_modal open_modal styles_modal empty; do \
-	  for th in dark light; do \
-	    $(wildcard $(UI_HOME)/bin/ui-run) target/hphoto_ui --scene $$s --theme $$th --size 1280x820 --snap target/snaps/$${s}_$${th}.png || exit 1; \
-	  done; \
-	done
-	@python3 -c 'import pathlib, struct; files = [f"target/snaps/{s}_{t}.png" for s in ("editor","adjustments","filters","color","export_modal","open_modal","styles_modal","empty") for t in ("dark","light")]; bad = [f for f in files if not pathlib.Path(f).read_bytes().startswith(b"\x89PNG\r\n\x1a\n") or len(pathlib.Path(f).read_bytes()) <= 2048 or struct.unpack(">II", pathlib.Path(f).read_bytes()[16:24])[0] < 1280]; assert not bad, f"invalid pngs: {bad}"; print(f"OK: verified {len(files)} PNG captures in target/snaps/")'
+	@for s in editor menu blend filter_dialog stroke adjustments filters color export_modal open_modal styles_modal empty; do \
+	  for th in dark light; do echo "$$s $$th"; done; \
+	done | xargs -P 4 -L 1 sh -c '$(wildcard $(UI_HOME)/bin/ui-run) target/hphoto_ui --scene $$0 --theme $$1 --size 1280x820 --snap target/snaps/$${0}_$$1.png'
+	@python3 -c 'import pathlib, struct; files = [f"target/snaps/{s}_{t}.png" for s in ("editor","menu","blend","filter_dialog","stroke","adjustments","filters","color","export_modal","open_modal","styles_modal","empty") for t in ("dark","light")]; bad = [f for f in files if not pathlib.Path(f).read_bytes().startswith(b"\x89PNG\r\n\x1a\n") or len(pathlib.Path(f).read_bytes()) <= 2048 or struct.unpack(">II", pathlib.Path(f).read_bytes()[16:24])[0] < 1280]; assert not bad, f"invalid pngs: {bad}"; print(f"OK: verified {len(files)} PNG captures in target/snaps/")'
 
 docs-check: ## Validate manual chapter ordering with hdocs
 	@hdocs check docs/blood_photo_manual
