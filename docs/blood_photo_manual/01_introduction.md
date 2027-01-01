@@ -2,6 +2,8 @@
 
 **Blood Photo** (`blood_photo`) is a native Blood GPU photo editing studio and headless imaging engine written in pure Blood (`0.0.29`), inspired by Adobe Photoshop, Affinity Photo, and GIMP. It combines a non-destructive layered compositing core, 34 industry-standard blend modes, 17 live adjustment layers, 14 pixel and procedural filters, multi-format document I/O (including PSD, OpenRaster, WebP import, and `.bphoto`), a 103-command JSON engine for agents and batch scripts, an OSchema binary RPC service, and a native GPU desktop studio built on BloodHeroUI (`poraui`).
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hphoto` is one of them.
+
 <!-- mdbooklet:image width="100%" align="center" caption="Blood Photo desktop studio in Light mode showing the 7-layer Sunset Coast composition and live Curves inspector" -->
 ![Blood Photo desktop studio in Light mode](img/editor_light.png)
 
