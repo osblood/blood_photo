@@ -1,6 +1,6 @@
 # Blood Photo (`blood_photo` / `hphoto` + `hphoto_ui`)
 
-**Native non-destructive raster photo editor and headless OSchema RPC imaging service written in pure Blood (`0.0.28`), ported from [PhotoCraft](https://github.com/storytold/photocraft).**
+**Native non-destructive raster photo editor and headless OSchema RPC imaging service written in pure Blood (`0.0.29`), ported from [PhotoCraft](https://github.com/storytold/photocraft).**
 
 Two cleanly separated Hero binaries:
 - **`hphoto`** (`server/`) — **100% headless** OSchema binary RPC daemon (`--server`, `--start`, `--stop`, `--status`, `--logs`, `--meta`, `--version`) + full imaging CLI (`new`, `info`, `convert`, `run`, `batch`, `commands`). Links **zero** X11/Wayland/Vulkan/GUI libraries.

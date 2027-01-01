@@ -3,7 +3,7 @@ NAME     = hphoto
 CONTRACT = blood_photo
 DIR      = server
 PKG      = photo_server
-UI_HOME ?= $(if $(wildcard $(HOME)/.local/blood-ui-0.0.28),$(HOME)/.local/blood-ui-0.0.28,$(HOME)/.local/blood-ui)
+UI_HOME ?= $(if $(wildcard $(HOME)/.local/blood-ui-0.0.29),$(HOME)/.local/blood-ui-0.0.29,$(HOME)/.local/blood-ui)
 OWN_LIBS := $(addprefix lib/,$(shell cat lib.own))
 
 ##@ Desktop Window (ui/)
