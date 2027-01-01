@@ -1,6 +1,6 @@
 # Adjustments, Filters, and Live Previews
 
-Blood Photo ships 17 non-destructive adjustment types, 3 automatic tone analyzers, 3 multi-step preset actions, and 14 pixel/procedural filters. Adjustments can live on dedicated Adjustment Layers (with optional masks and clipping) or run directly on pixel buffers.
+Blood Photo ships 17 non-destructive adjustment types, 3 automatic tone analyzers, 3 multi-step preset actions, and 20 pixel/procedural filters. Adjustments can live on dedicated Adjustment Layers (with optional masks and clipping) or run directly on pixel buffers.
 
 ## Live Preview Parameter Dialogs
 
@@ -45,6 +45,8 @@ In addition to `adjust.autoTone`, `adjust.autoContrast`, and `adjust.equalize`, 
 ## Pixel and Procedural Filters
 
 All pixel filters respect the active `SelectionMask` when one is present, blending filtered pixels smoothly across feathered selection edges.
+
+A filter changes the pixels of the layer itself. It is not a layer on top, as an adjustment layer is. You can undo it, but not turn it down later. To keep the original, filter a copy of the layer (`⌘J`).
 
 | Category | Filter | Command ID |
 |---|---|---|

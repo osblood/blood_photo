@@ -60,7 +60,7 @@ Text and vector shapes stay crisp and editable until you flatten or export to a 
 
 ## Step 5 — Apply a Live-Preview Filter
 
-Filters operate on pixel layers (and automatically respect active feathered selections).
+Filters change the pixels of a layer (and automatically respect active feathered selections). You can undo a filter, but not turn it down later as you can with an adjustment layer.
 
 1. Select your photo or background pixel layer in the **Layers** panel.
 2. Open the **Filter** tab in the right inspector (or the **Filter** menu in the header) and click **Gaussian Blur**, **Unsharp Mask**, or **Vignette**.
@@ -73,7 +73,7 @@ Keep your editable layered master safe, then export flattened deliverables for w
 
 1. **Save the layered master (`⌘S`)**: Blood Photo saves layered projects as `.bphoto` by default. If your document originally came from a flat format (like `.jpg`, `.png`, or `.webp`) and you added layers, pressing **`⌘S`** automatically opens **Save As** defaulting to `.bphoto` so your layers are never silently flattened.
 2. **Export for sharing (`⌥⇧⌘S` or the top-right Export button)**:
-   - Choose **`PNG`** for lossless graphics with transparency, **`JPEG`** for compact photos (adjusting **Quality** `10–100`), **`PSD`** or **`ORA`** for cross-app layered interchange, or **`QOI` / `TGA` / `PPM` / `BMP`**. *(Note: WebP is supported for opening/importing; export to PNG or JPEG for universal web delivery.)*
+   - Choose **`PNG`** for lossless graphics with transparency, **`JPEG`** for compact photos (adjusting **Quality** `10–100`), **`PSD`** or **`ORA`** to give the layers to another app (text becomes a picture there, and adjustment layers do nothing any more: see [Formats](05_formats_and_cli.md)), or **`QOI` / `TGA` / `PPM` / `BMP`**. *(Note: WebP is supported for opening/importing; export to PNG or JPEG for universal web delivery.)*
    - Optionally adjust **Scale %** (`25%–200%`) and check the live output pixel dimensions and estimated file size before clicking **Export**.
 
 ## Essential Keyboard Shortcuts Cheat Sheet
@@ -97,7 +97,7 @@ See [Desktop UI, Shortcuts, and Testing](06_development_and_testing.md) for the 
 |---|---|
 | Brush or filter appears to do nothing | Check the active layer in **Layers**: painting and pixel filters require a visible, unlocked `Pixel` layer (select `Background` or press `⇧⌘N` for a new pixel layer). Also press `⌘D` in case an off-screen selection is active. |
 | Shortcut key did not switch tools | A text input field, modal dialog, menu, or the Command Palette (`⌘K`) currently has focus. Press `Esc` or click outside the field to return focus to the canvas. |
-| `⌘S` opened Save As instead of overwriting | Save safety protects multi-layer documents from being silently flattened into `.png`/`.jpg`/`.webp`. Save once as `.bphoto` or `.psd`, or use **Export As (`⌥⇧⌘S`)** for a flat copy. |
+| `⌘S` opened Save As instead of overwriting | Save safety protects multi-layer documents from being silently flattened into `.png`/`.jpg`/`.webp`. Save once as `.bphoto`, which keeps everything, or use **Export As (`⌥⇧⌘S`)** for a flat copy. |
 | Need to export to WebP | Blood Photo imports `.webp` natively, while export targets `.png`, `.jpg`, `.psd`, `.ora`, `.bphoto`, `.qoi`, `.tga`, `.ppm`, and `.bmp`. Export lossless `.png` or high-quality `.jpg` instead. |
 | `hphoto` or `hphoto_ui` not found in shell | Ensure `~/hero/bin` is on your `PATH`, or reinstall from the repo with `make install`. |
 | Want to automate this workflow headlessly | Run `hphoto commands` to see all 103 JSON commands and chain them with `hphoto run` or `hphoto batch` (see [File Browser, Formats, and CLI Reference](05_formats_and_cli.md)). |

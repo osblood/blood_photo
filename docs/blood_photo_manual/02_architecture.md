@@ -47,6 +47,18 @@ Libraries form a strict acyclic stack from bottom to top:
 
 Inside `ui/`, all UI state transitions live in pure functions (`update_model`, `gesture_step`, `draw_editor`). Filesystem actions (`ListDir`, `OpenFile`, `SaveFile`, `ExportFile`) are queued on `Model.pending_io: Option<IoTask>` and executed by `ui/main.blood` on the host turn loop. This keeps the entire desktop UI testable in hostless `poraui.scene.Harness` unit tests (`ui/app_tests.blood`) without touching disk or opening a window.
 
+## Engine in Numbers
+
+```chart
+type  = "bar"
+title = "Blood Photo Engine Capabilities"
+x     = ["Commands", "Blend Modes", "Tools", "Adjustments", "Filters", "Formats", "Layer Styles"]
+
+[[series]]
+name = "Count"
+data = [103, 34, 23, 17, 20, 12, 7]
+```
+
 ## Command-First Design
 
 Every user edit—whether triggered by a desktop menu, a canvas drag gesture, a live parameter dialog, `hphoto run`, `hphoto batch`, or a binary RPC call—routes through `photo_engine.execute(mut session, command_id, params_json)`. That guarantees identical pixel results, undo history entries, and validation errors everywhere.

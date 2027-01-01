@@ -41,6 +41,17 @@ Shortcuts are active whenever no modal, menu, or Command Palette is open (focuse
 - **Appearance**: the Sun/Moon toggle (or `View > Dark/Light Appearance`) switches at once. Light or dark is one setting for all Blood windows, kept in `~/.config/hero-blood/theme.env` (`THEME_DARK=true` or `false`), read and written by `command_line.Shade`.
 - **Recent Files**: Up to 6 recently opened or saved paths are persisted in `$PATH_VAR/hphoto_ui_recent.txt` and shown in the Open File browser under **Recent**.
 
+## Build, Install, and Run
+
+```bash
+make install      # build & install hphoto + hphoto_ui into ~/hero/bin
+make run          # install both binaries, restart hphoto daemon, launch desktop window
+make ui-run       # build and launch the local target/hphoto_ui window directly
+
+hphoto_ui                        # opens the built-in 7-layer Sunset Coast demo
+hphoto_ui path/to/artwork.psd    # opens a PSD, ORA, .bphoto, PNG, JPEG, or WebP file
+```
+
 ## Build and Verification Gates
 
 Every change must pass all verification gates before landing:

@@ -21,8 +21,8 @@ Both **Open (`⌘O`)** and **Save As / Export As (`⇧⌘S` / `⌥⇧⌘S`)** sh
 | Format | Extension(s) | Access | Layered | Implementation |
 |---|---|---|---|---|
 | Blood Photo Project | `.bphoto`, `.pcraft` | Read / Write | Full (all kinds, masks, styles, adjustments) | ZIP + `manifest.json` + PNG streams |
-| Photoshop Document | `.psd` | Read / Write | Yes (8BIM records, blend keys, PackBits RLE) | Pure Blood binary PSD v1 codec |
-| OpenRaster | `.ora` | Read / Write | Yes (layers, groups, blend ops, thumbnail) | ZIP + `stack.xml` + PNG layers |
+| Photoshop Document | `.psd` | Read / Write | Names, order, opacity and blend modes. All layers become pixels, see below | Pure Blood binary PSD v1 codec (8BIM records, blend keys, PackBits RLE) |
+| OpenRaster | `.ora` | Read / Write | Names, groups, opacity and blend modes. All layers become pixels, see below | ZIP + `stack.xml` + PNG layers + thumbnail |
 | PNG | `.png` | Read / Write | Flat | Blood first-party `image` |
 | JPEG | `.jpg`, `.jpeg` | Read / Write | Flat (configurable `--quality`) | Blood first-party `image` |
 | BMP / GIF | `.bmp`, `.gif` | Read / Write | Flat | Blood first-party `image` |
@@ -31,6 +31,16 @@ Both **Open (`⌘O`)** and **Save As / Export As (`⇧⌘S` / `⌥⇧⌘S`)** sh
 | Quite OK Image | `.qoi` | Read / Write | Flat (lossless RGBA) | Pure Blood QOI codec |
 | Truevision TGA | `.tga` | Read / Write | Flat (24/32-bit) | Pure Blood TGA codec |
 | Netpbm PPM | `.ppm`, `.pnm` | Read / Write | Flat (binary P6) | Pure Blood PPM codec |
+
+### What PSD and ORA do not keep
+
+In a `.psd` and in an `.ora` each layer is written as an ordinary picture:
+
+- **Text and shapes** look the same, but you cannot edit them as text or shape any more.
+- **Masks and layer styles** are drawn into the picture of their layer.
+- **Adjustment layers do nothing any more.** Their layer is there, and it is empty. The file also holds one finished picture with the right colours, but who opens the layers sees the photo without the adjustments. `hphoto` does that too.
+
+Keep your work as `.bphoto`. To give somebody the right colours, export a PNG.
 
 ## CLI Subcommands (`hphoto`)
 
@@ -66,6 +76,16 @@ hphoto run photo.png \
   --cmd layer.newAdjustmentLayer.vibrance --params '{"vibrance":30,"temperature":8}' \
   --cmd filter.lens.vignette --params '{"strength":0.4,"midpoint":0.35}' \
   --out graded.png
+```
+
+Add a Curves adjustment and an Unsharp Mask to the demo document, and export it to PNG:
+
+```bash
+hphoto new sunset.bphoto --width 640 --height 440 --demo
+hphoto run sunset.bphoto \
+  --cmd layer.newAdjustmentLayer.curves --params '{"lift":0.04,"mid":0.55,"gain":0.98}' \
+  --cmd filter.sharpen.unsharpMask      --params '{"amount":90,"radius":1.5}' \
+  --out sunset_final.png
 ```
 
 ### Batch process a directory
