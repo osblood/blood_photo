@@ -1,0 +1,14 @@
+# What is in this repo. hlab has the rules: `hlab make` lists what it can do here.
+
+[[program]]
+name = "hphoto"
+dir  = "server"
+
+[[program]]
+name = "hphoto_ui"
+dir  = "ui"
+kind = "window"
+
+[pictures]
+program = "hphoto_ui"
+scenes  = ["menu", "blend", "filter_dialog", "stroke", "editor", "type_edit", "adjustments", "filters", "color", "image_modal", "export_modal", "open_modal", "styles_modal", "empty"]
