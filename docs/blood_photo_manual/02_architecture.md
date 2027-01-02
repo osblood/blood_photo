@@ -18,7 +18,7 @@ Blood Photo separates pure, hostless imaging libraries under `lib/` from two thi
 
 ## Package Layout
 
-Repo-owned libraries are listed in `lib.own` and committed to Git, while shared Hero and PoraUI packages are mirrored from `../blood_lib` and `../poraui` via `lib.mk`.
+Repo-owned libraries are listed in `lib.own` and committed to Git, while shared Hero and PoraUI packages are mirrored from `../blood_lib` and `../poraui` by `hlab make libs`.
 
 | Package | Path | Capabilities | Responsibility |
 |---|---|---|---|
