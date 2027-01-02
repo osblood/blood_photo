@@ -56,6 +56,7 @@ Older editors do other things better: real fonts, and Photoshop files with every
 ## How far it is
 
 - **It works:** layers, masks, adjustments, filters, painting, undo up to 50 steps, and the files in [Formats](05_formats_and_cli.md). Automatic tests cover the library, the service and the window: see [Testing](06_development_and_testing.md).
+- **Open work of the service stays open over a stop:** it is written some seconds after each change. Only what you could undo is gone then.
 - **A filter changes the layer itself.** It is not a layer on top, as an adjustment is. You can undo it, but not turn it down next week. Use a copy of the layer.
 - **No fonts.** Letters have one simple shape, made of small blocks.
 - **A Photoshop file does not keep everything.** All layers are in it, but text and shapes become ordinary pictures, and the layers of the adjustments do nothing any more. When we opened our example again from such a file, its colours were a little different. Keep your work as `.bphoto`.

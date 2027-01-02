@@ -127,6 +127,7 @@ pub fn Session.commit(mut s: Session, label: str) {
 pub fn Session.undo(mut s: Session) -> bool {
     let .Some(prev) = s.history.undo() else { return false }
     s.doc = prev
+    s.dirty = true
     s.revision += 1
     if !s.doc.layers.is_empty() && s.active_layer >= s.doc.layers.len() {
         s.active_layer = s.doc.layers.len() - 1
@@ -137,6 +138,7 @@ pub fn Session.undo(mut s: Session) -> bool {
 pub fn Session.redo(mut s: Session) -> bool {
     let .Some(next) = s.history.redo() else { return false }
     s.doc = next
+    s.dirty = true
     s.revision += 1
     if !s.doc.layers.is_empty() && s.active_layer >= s.doc.layers.len() {
         s.active_layer = s.doc.layers.len() - 1
@@ -147,6 +149,7 @@ pub fn Session.redo(mut s: Session) -> bool {
 pub fn Session.jump_history(mut s: Session, idx: u64) -> bool {
     let .Some(snap) = s.history.jump_to(idx) else { return false }
     s.doc = snap
+    s.dirty = true
     s.revision += 1
     if !s.doc.layers.is_empty() && s.active_layer >= s.doc.layers.len() {
         s.active_layer = s.doc.layers.len() - 1
